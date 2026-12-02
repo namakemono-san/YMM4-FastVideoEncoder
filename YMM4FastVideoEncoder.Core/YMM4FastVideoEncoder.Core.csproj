@@ -40,6 +40,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="YMM4FastVideoEncoder.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\YMM4FastVideoEncoder.Native\YMM4FastVideoEncoder.Native.vcxproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetPlatform="Platform=x64" OutputItemType="NativeLibrary" />
   </ItemGroup>
 
