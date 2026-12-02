@@ -1,0 +1,82 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  PLUGIN_NAME: YMM4FastVideoEncoder
+
+jobs:
+  build_and_release:
+    name: Build and Release
+    runs-on: windows-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Setup YMM4
+        id: ymm4
+        uses: ./.github/actions/setup-ymm4
+
+      - name: Resolve version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          "version=$($tag.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Build
+        shell: pwsh
+        env:
+          YMM4_PATH: ${{ steps.ymm4.outputs.path }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: msbuild YMM4FastVideoEncoder.sln -restore -m -p:Configuration=Release -p:Version="$env:VERSION"
+
+      - name: Test
+        shell: pwsh
+        env:
+          YMM4_PATH: ${{ steps.ymm4.outputs.path }}
+        run: dotnet test YMM4FastVideoEncoder.Tests/YMM4FastVideoEncoder.Tests.csproj --configuration Release --no-build
+
+      - name: Publish
+        shell: pwsh
+        env:
+          YMM4_PATH: ${{ steps.ymm4.outputs.path }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          msbuild YMM4FastVideoEncoder.Core/YMM4FastVideoEncoder.Core.csproj -t:Publish -p:Configuration=Release -p:NoBuild=true -p:PublishDir="$PWD\publish\" -p:Version="$env:VERSION"
+
+      - name: Copy README and LICENSE to publish folder
+        shell: pwsh
+        run: |
+          Copy-Item ".github\assets\readme.txt" -Destination "publish\readme.txt"
+          Copy-Item "LICENSE" -Destination "publish\LICENSE"
+
+      - name: Create ZIP and rename to .ymme
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "publish\*" -DestinationPath "$env:PLUGIN_NAME.zip" -CompressionLevel Optimal
+          Move-Item "$env:PLUGIN_NAME.zip" "$env:PLUGIN_NAME.ymme"
+
+      - name: Create Release
+        uses: ncipollo/release-action@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          artifacts: ${{ env.PLUGIN_NAME }}.ymme
+          draft: true
+          prerelease: true
