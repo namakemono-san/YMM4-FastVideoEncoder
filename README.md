@@ -57,3 +57,8 @@ msbuild YMM4FastVideoEncoder.sln -restore -p:Configuration=Release
 商用、非商用、改変、再配布なども許可されます  
 ただし、著作権表示と英語のライセンス全文を目に留まる場所に配置してください  
 このソフトウェアの使用によって発生したいかなる損害にも責任を負いません
+
+## 謝辞
+
+- 並列描画などの手法は [YMM4_FastExport](https://github.com/omi-key/YMM4_FastExport) を参考にしています。
+- 速度の比較では [YMM4_NVEncPlugin](https://github.com/tarutaru247/YMM4_NVEncPlugin) と [YMM4_AMF_Plugin](https://github.com/disnana/YMM4_AMF_Plugin) を基準にしています。
