@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\YMM4FastVideoEncoder.Core\YMM4FastVideoEncoder.Core.csproj" />
+    <Reference Include="YukkuriMovieMaker" HintPath="$(YMM4_PATH)\YukkuriMovieMaker.dll" Private="true" />
     <Reference Include="YukkuriMovieMaker.Plugin" HintPath="$(YMM4_PATH)\YukkuriMovieMaker.Plugin.dll" Private="true" />
   </ItemGroup>
 
