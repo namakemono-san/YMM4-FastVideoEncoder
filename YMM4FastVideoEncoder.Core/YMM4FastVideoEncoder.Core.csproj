@@ -27,6 +27,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="YukkuriMovieMaker" HintPath="$(YMM4_PATH)\YukkuriMovieMaker.dll" Private="false" ExcludeAssets="runtime" />
     <Reference Include="YukkuriMovieMaker.Plugin" HintPath="$(YMM4_PATH)\YukkuriMovieMaker.Plugin.dll" Private="false" ExcludeAssets="runtime" />
     <Reference Include="YukkuriMovieMaker.Controls" HintPath="$(YMM4_PATH)\YukkuriMovieMaker.Controls.dll" Private="false" ExcludeAssets="runtime" />
     <Reference Include="Vortice.Direct2D1" HintPath="$(YMM4_PATH)\Vortice.Direct2D1.dll" Private="false" ExcludeAssets="runtime" />
