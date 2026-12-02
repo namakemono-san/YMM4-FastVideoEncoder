@@ -1,6 +1,6 @@
 ◆ YMM4 Fast Video Encoder
 
-YMM4 Fast Video Encoder は、YukkuriMovieMaker4（以下、YMM4）の動画出力を
+YMM4 Fast Video Encoder は、ゆっくりMovieMaker4（以下、YMM4）の動画出力を
 高速化するプラグインです。
 
 ◆ 動作確認済みバージョン
