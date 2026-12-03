@@ -66,14 +66,24 @@ public class ChunkCacheStoreTests
     [Fact]
     public void ComputeChunkKey_DetectsContentAndFileChangesAndRejectsExternalEffects()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"fve-img-{Guid.NewGuid():N}.png");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"fve-chunk-key-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var tempFile = Path.Combine(tempDir, "img.png");
+        var tempPsd = Path.Combine(tempDir, "char.psd");
+        var tempPsdSidecar = Path.Combine(tempDir, "char-ymm.json");
+        var tempVoice = Path.Combine(tempDir, "voice.wav");
         File.WriteAllBytes(tempFile, [1, 2, 3, 4]);
+        File.WriteAllBytes(tempPsd, [1, 2, 3, 4]);
+        File.WriteAllBytes(tempVoice, [1, 2, 3, 4]);
         try
         {
             var videoInfo = new VideoInfo { Width = 1920, Height = 1080, FPS = 60, Hz = 48000 };
             var textItem = new TextItem { Frame = 0, Length = 240, Text = "hello" };
             var imageItem = new ImageItem { Frame = 0, Length = 240, FilePath = tempFile };
-            var scene = CreateScene(videoInfo, textItem, imageItem);
+            var psdImageItem = new ImageItem { Frame = 0, Length = 240, FilePath = tempPsd };
+            var voiceItem = new VoiceItem { Frame = 0, Length = 240, Hatsuon = tempVoice };
+            var tachieItem = new TachieItem { Frame = 0, Length = 240 };
+            var scene = CreateScene(videoInfo, textItem, imageItem, psdImageItem, voiceItem, tachieItem);
             byte[] sps = [0x00, 0x00, 0x00, 0x01, 0x67];
 
             var ctx1 = CreateContext(scene, videoInfo, sps);
@@ -92,14 +102,25 @@ public class ChunkCacheStoreTests
             Assert.True(ctx3.TryComputeChunkKey(0, 120, 0, out var keyAfterFileChange));
             Assert.NotEqual(keyAfterTextEdit, keyAfterFileChange);
 
+            File.WriteAllText(tempPsdSidecar, "{}");
+            var ctxPsd = CreateContext(scene, videoInfo, sps);
+            Assert.True(ctxPsd.TryComputeChunkKey(0, 120, 0, out var keyAfterSidecarCreate));
+            Assert.NotEqual(keyAfterFileChange, keyAfterSidecarCreate);
+
+            File.WriteAllBytes(tempVoice, [1, 2, 3, 4, 5, 6, 7, 8]);
+            File.SetLastWriteTimeUtc(tempVoice, DateTime.UtcNow.AddSeconds(20));
+            var ctxVoice = CreateContext(scene, videoInfo, sps);
+            Assert.True(ctxVoice.TryComputeChunkKey(0, 120, 0, out var keyAfterVoiceChange));
+            Assert.NotEqual(keyAfterSidecarCreate, keyAfterVoiceChange);
+
             textItem.VideoEffects = textItem.VideoEffects.Add(new ExternalEffect { IsEnabled = true });
             var ctx4 = CreateContext(scene, videoInfo, sps);
             Assert.False(ctx4.TryComputeChunkKey(0, 120, 0, out _));
         }
         finally
         {
-            if (File.Exists(tempFile))
-                File.Delete(tempFile);
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, true);
         }
     }
 

@@ -17,6 +17,7 @@ public class YmmAccessorsTests
         var mainModel = RuntimeHelpers.GetUninitializedObject(ymm4.GetType("YukkuriMovieMaker.Project.MainModel", throwOnError: true)!);
         mainViewModel.GetType().GetField("model", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(mainViewModel, mainModel);
 
+        Assert.True(YmmAccessors.TryVerifyAccessors(out var reason), reason);
         Assert.True(YmmAccessors.IsMainViewModel(mainViewModel));
         Assert.Null(Record.Exception(() => YmmAccessors.CreateScene(mainViewModel)));
         Assert.True(YmmAccessors.TryParseCommandLineArguments(["--encode", "sample.ymmp"], out var inputPath, out _));

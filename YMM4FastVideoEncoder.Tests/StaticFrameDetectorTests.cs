@@ -1,5 +1,8 @@
 using YMM4FastVideoEncoder.Core.Rendering;
 using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Exo;
+using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Plugin.Effects;
 using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
 
@@ -7,6 +10,13 @@ namespace YMM4FastVideoEncoder.Tests;
 
 public class StaticFrameDetectorTests
 {
+    private sealed class ExternalFaceEffect : VideoEffectBase
+    {
+        public override string Label => string.Empty;
+        public override IEnumerable<string> CreateExoVideoFilters(int keyFrameIndex, ExoOutputDescription exoOutputDescription) => [];
+        public override IVideoEffectProcessor CreateVideoEffect(IGraphicsDevicesAndContext devices) => throw new NotImplementedException();
+        protected override IEnumerable<IAnimatable> GetAnimatables() => [];
+    }
     [Fact]
     public void CanSkipFrame_DetectsStaticIntervalsAndBoundaries()
     {
@@ -42,7 +52,18 @@ public class StaticFrameDetectorTests
         var fading = new ImageItem { Frame = 60, Length = 120, Layer = 0, FadeIn = 0.5, FadeOut = 0.5 };
         var typewriter = new TextItem { Frame = 180, Length = 60, Layer = 0, Text = "文字送り", DisplayInterval = 0.1 };
         var video = new VideoItem { Frame = 240, Length = 60, Layer = 0 };
-        timeline.TryAddItems([moving, fading, typewriter, video], 0, 0);
+        var voice = new VoiceItem
+        {
+            Frame = 300,
+            Length = 60,
+            Layer = 0,
+            Serif = "テスト",
+            JimakuVisibility = JimakuVisibility.Visible,
+            Character = new Character { DisplayInterval = 0.1 }
+        };
+        var face = new TachieFaceItem { Frame = 360, Length = 60, Layer = 1 };
+        face.TachieFaceEffects = face.TachieFaceEffects.Add(new ExternalFaceEffect { IsEnabled = true });
+        timeline.TryAddItems([moving, fading, typewriter, video, voice, face], 0, 0);
 
         var scenes = new Scenes(false);
         scenes.AddScene(timeline);
@@ -54,5 +75,7 @@ public class StaticFrameDetectorTests
         Assert.False(detector.CanSkipFrame(160, null));
         Assert.False(detector.CanSkipFrame(185, null));
         Assert.False(detector.CanSkipFrame(245, null));
+        Assert.False(detector.CanSkipFrame(310, null));
+        Assert.False(detector.CanSkipFrame(370, null));
     }
 }
