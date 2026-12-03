@@ -1,7 +1,10 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using YMM4FastVideoEncoder.Core.Internals;
+using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Project;
+using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Tests;
 
@@ -20,5 +23,17 @@ public class YmmAccessorsTests
         Assert.True(YmmAccessors.TryParseCommandLineArguments(["--encode", "sample.ymmp"], out var inputPath, out _));
         Assert.Equal("sample.ymmp", inputPath);
         Assert.Null(Record.Exception(() => YmmAccessors.GetCharacterLoadMode()));
+
+        var timelineSource = (ITimelineSource)RuntimeHelpers.GetUninitializedObject(ymm4.GetType("YukkuriMovieMaker.Player.Video.TimelineSource", throwOnError: true)!);
+        Assert.Empty(YmmAccessors.EnumerateTimelineResources(timelineSource));
+
+        var sourceOutput = (ISourceOutput)RuntimeHelpers.GetUninitializedObject(ymm4.GetType("YukkuriMovieMaker.Player.Video.SourceOutput", throwOnError: true)!);
+        Assert.True(YmmAccessors.TryReplaceSourceOutputDrawingEffect(sourceOutput, null!));
+
+        var tachieSource = (ISource)RuntimeHelpers.GetUninitializedObject(ymm4.GetType("YukkuriMovieMaker.Player.Video.Items.TachieSource", throwOnError: true)!);
+        Assert.True(YmmAccessors.TryGetTachieStateHash(tachieSource, out _));
+
+        var imageItem = new ImageItem();
+        Assert.NotEmpty(YmmAccessors.GetAnimatables(imageItem));
     }
 }
