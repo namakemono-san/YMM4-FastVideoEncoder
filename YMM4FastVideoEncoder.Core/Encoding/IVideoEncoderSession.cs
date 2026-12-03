@@ -4,8 +4,6 @@ namespace YMM4FastVideoEncoder.Core.Encoding;
 
 internal interface IVideoEncoderSession : IDisposable
 {
-    EncoderBackend Backend { get; }
-
     void EncodeGpuTexture(ID3D11Texture2D texture, bool reusePreviousInput);
 
     void EncodeDuplicateFrame();

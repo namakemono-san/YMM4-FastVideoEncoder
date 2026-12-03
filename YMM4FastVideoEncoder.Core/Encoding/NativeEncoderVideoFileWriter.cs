@@ -7,11 +7,9 @@ namespace YMM4FastVideoEncoder.Core.Encoding;
 
 internal sealed class NativeEncoderVideoFileWriter(IVideoEncoderSession session, VideoInfo videoInfo) : IVideoFileWriter3
 {
-    private readonly int stride = videoInfo.Width * 4;
-    private bool hasEncodedFrame;
-    private bool disposed;
-
-    public EncoderBackend Backend => session.Backend;
+    private readonly int _stride = videoInfo.Width * 4;
+    private bool _hasEncodedFrame;
+    private bool _disposed;
 
     public bool IsGpuFrameSupported => true;
 
@@ -23,8 +21,8 @@ internal sealed class NativeEncoderVideoFileWriter(IVideoEncoderSession session,
     [Obsolete]
     public void WriteVideo(byte[] frame)
     {
-        session.EncodeBgraBuffer(frame, stride, false);
-        hasEncodedFrame = true;
+        session.EncodeBgraBuffer(frame, _stride, false);
+        _hasEncodedFrame = true;
     }
 
     public void WriteVideo(ID2D1Bitmap1 frame)
@@ -32,12 +30,12 @@ internal sealed class NativeEncoderVideoFileWriter(IVideoEncoderSession session,
         using var surface = frame.Surface;
         using var texture = surface.QueryInterface<ID3D11Texture2D>();
         session.EncodeGpuTexture(texture, false);
-        hasEncodedFrame = true;
+        _hasEncodedFrame = true;
     }
 
     public void WriteDuplicateVideo()
     {
-        if (!hasEncodedFrame)
+        if (!_hasEncodedFrame)
             throw new InvalidOperationException("直前のフレームが存在しません。");
 
         session.EncodeDuplicateFrame();
@@ -48,10 +46,10 @@ internal sealed class NativeEncoderVideoFileWriter(IVideoEncoderSession session,
 
     public void Dispose()
     {
-        if (disposed)
+        if (_disposed)
             return;
 
-        disposed = true;
+        _disposed = true;
         try
         {
             session.FinalizeOutput();
