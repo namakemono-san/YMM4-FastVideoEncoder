@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using YMM4FastVideoEncoder.Core.Settings;
 using YukkuriMovieMaker.Plugin.FileWriter;
 using YukkuriMovieMaker.Project;
 
@@ -39,12 +40,29 @@ internal sealed class VideoConfigView : UserControl
         Grid.SetColumn(selector, 1);
         row.Children.Add(selector);
 
+        var cacheCheckBox = new CheckBox
+        {
+            Content = "項目単位の描画キャッシュを使う（オフで完全一致モード）",
+            IsChecked = FastVideoEncoderSettings.Default.UseItemRenderCache,
+            Margin = new Thickness(0, 4, 0, 4),
+        };
+        cacheCheckBox.Checked += (_, _) => SetUseItemRenderCache(true);
+        cacheCheckBox.Unchecked += (_, _) => SetUseItemRenderCache(false);
+
         var panel = new StackPanel();
         panel.Children.Add(row);
+        panel.Children.Add(cacheCheckBox);
         panel.Children.Add(fallbackView);
         Content = panel;
 
         ShowFallbackView(FallbackWriters.Selected);
+    }
+
+    private static void SetUseItemRenderCache(bool value)
+    {
+        var settings = FastVideoEncoderSettings.Default;
+        settings.UseItemRenderCache = value;
+        settings.Save();
     }
 
     private void ShowFallbackView(IVideoFileWriterPlugin plugin)
