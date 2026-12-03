@@ -25,4 +25,14 @@ public class RenderSchedulerTests
         Assert.Contains(chunks, c => c.End == 100);
         Assert.Contains(chunks, c => c.End == 225);
     }
+
+    [Fact]
+    public void CreateFixedChunks_KeepsLeadingBoundariesStableWhenTailExtends()
+    {
+        var shorter = RenderScheduler.CreateFixedChunks(0, 300, 120, []);
+        var longer = RenderScheduler.CreateFixedChunks(0, 350, 120, []);
+
+        Assert.Equal([(0, 120), (120, 240), (240, 300)], shorter);
+        Assert.Equal([(0, 120), (120, 240), (240, 350)], longer);
+    }
 }
