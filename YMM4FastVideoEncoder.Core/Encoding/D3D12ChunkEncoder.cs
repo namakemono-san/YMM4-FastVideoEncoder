@@ -66,8 +66,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                     var detail = NativeEncoderInterop.GetLastErrorMessage();
                     throw new InvalidOperationException(
                         string.IsNullOrEmpty(detail)
-                            ? $"D3D12パケットエンコーダの初期化に失敗しました (0x{hr:X8})"
-                            : $"D3D12パケットエンコーダの初期化に失敗しました: {detail}");
+                            ? $"Failed to initialize D3D12 packet encoder (0x{hr:X8})"
+                            : $"Failed to initialize D3D12 packet encoder: {detail}");
                 }
 
                 ProfileIdc = profileIdc;
@@ -90,28 +90,28 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveBeginChunk(_handle, startFrameIndex, idrPicId);
-        ThrowIfFailed(hr, "D3D12チャンク開始");
+        ThrowIfFailed(hr, "D3D12 begin chunk");
     }
 
     public void EncodeGpuTexture(ID3D11Texture2D texture, bool reusePreviousInput)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12フレームエンコード");
+        ThrowIfFailed(hr, "D3D12 frame encode");
     }
 
     public void EncodeDuplicateFrame()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
-        ThrowIfFailed(hr, "D3D12重複フレームエンコード");
+        ThrowIfFailed(hr, "D3D12 duplicate frame encode");
     }
 
     public void EncodeBgraBuffer(byte[] bgraPixels, int stride, bool reusePreviousInput)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12バッファエンコード");
+        ThrowIfFailed(hr, "D3D12 buffer encode");
     }
 
     public void FlushChunk()
@@ -120,7 +120,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
             return;
 
         var hr = NativeEncoderInterop.FveFlushChunk(_handle);
-        ThrowIfFailed(hr, "D3D12チャンクフラッシュ");
+        ThrowIfFailed(hr, "D3D12 flush chunk");
     }
 
     public void Dispose()
@@ -167,8 +167,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         var detail = NativeEncoderInterop.GetLastErrorMessage();
         throw new InvalidOperationException(
             string.IsNullOrEmpty(detail)
-                ? $"{operation}に失敗しました (0x{hr:X8})"
-                : $"{operation}に失敗しました: {detail}");
+                ? $"{operation} failed (0x{hr:X8})"
+                : $"{operation} failed: {detail}");
     }
 }
 
@@ -217,8 +217,8 @@ internal sealed class D3D12Mp4Muxer : IDisposable
             var detail = NativeEncoderInterop.GetLastErrorMessage();
             throw new InvalidOperationException(
                 string.IsNullOrEmpty(detail)
-                    ? $"MP4マルチプレクサの初期化に失敗しました (0x{hr:X8})"
-                    : $"MP4マルチプレクサの初期化に失敗しました: {detail}");
+                    ? $"Failed to initialize MP4 muxer (0x{hr:X8})"
+                    : $"Failed to initialize MP4 muxer: {detail}");
         }
         finally
         {
@@ -235,7 +235,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
             (uint)packet.Data.Length,
             packet.FrameIndex,
             packet.IsIdr ? 1 : 0);
-        ThrowIfFailed(hr, "MP4映像パケット書き込み");
+        ThrowIfFailed(hr, "MP4 write video packet");
     }
 
     public void WriteAudio(float[] samples)
@@ -245,7 +245,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
             return;
 
         var hr = NativeEncoderInterop.FveMuxerWriteAudioFloat(_handle, samples, (uint)samples.Length);
-        ThrowIfFailed(hr, "MP4音声書き込み");
+        ThrowIfFailed(hr, "MP4 write audio");
     }
 
     public void FinalizeOutput()
@@ -255,7 +255,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
 
         _finalized = true;
         var hr = NativeEncoderInterop.FveMuxerFinalize(_handle);
-        ThrowIfFailed(hr, "MP4のファイナライズ");
+        ThrowIfFailed(hr, "MP4 finalize");
     }
 
     public void Dispose()
@@ -291,7 +291,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
         var detail = NativeEncoderInterop.GetLastErrorMessage();
         throw new InvalidOperationException(
             string.IsNullOrEmpty(detail)
-                ? $"{operation}に失敗しました (0x{hr:X8})"
-                : $"{operation}に失敗しました: {detail}");
+                ? $"{operation} failed (0x{hr:X8})"
+                : $"{operation} failed: {detail}");
     }
 }

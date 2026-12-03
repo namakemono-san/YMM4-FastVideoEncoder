@@ -235,7 +235,7 @@ internal static class YmmAccessors
     {
         var field = mainViewModel.GetType().GetField("model", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new MissingFieldException(MainViewModelTypeName, "model");
-        return field.GetValue(mainViewModel) ?? throw new InvalidOperationException($"{MainViewModelTypeName}.model が null です。");
+        return field.GetValue(mainViewModel) ?? throw new InvalidOperationException($"{MainViewModelTypeName}.model is null.");
     }
 
     private static object GetCharacterSettingsDefault()
@@ -244,7 +244,7 @@ internal static class YmmAccessors
         var baseType = typeof(SettingsBase<>).MakeGenericType(settingsType);
         var property = baseType.GetProperty("Default", BindingFlags.Public | BindingFlags.Static)
             ?? throw new MissingMemberException(baseType.FullName, "Default");
-        return property.GetValue(null) ?? throw new InvalidOperationException($"{CharacterSettingsTypeName}.Default が null です。");
+        return property.GetValue(null) ?? throw new InvalidOperationException($"{CharacterSettingsTypeName}.Default is null.");
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Timeline")]

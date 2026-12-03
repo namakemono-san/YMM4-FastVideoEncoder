@@ -89,8 +89,8 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
             var detail = NativeEncoderInterop.GetLastErrorMessage();
             throw new InvalidOperationException(
                 string.IsNullOrEmpty(detail)
-                    ? $"D3D12エンコーダの初期化に失敗しました (0x{hr:X8})"
-                    : $"D3D12エンコーダの初期化に失敗しました: {detail}");
+                    ? $"Failed to initialize D3D12 encoder (0x{hr:X8})"
+                    : $"Failed to initialize D3D12 encoder: {detail}");
         }
         finally
         {
@@ -102,21 +102,21 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12フレームエンコード");
+        ThrowIfFailed(hr, "D3D12 frame encode");
     }
 
     public void EncodeDuplicateFrame()
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
-        ThrowIfFailed(hr, "D3D12重複フレームエンコード");
+        ThrowIfFailed(hr, "D3D12 duplicate frame encode");
     }
 
     public void EncodeBgraBuffer(byte[] bgraPixels, int stride, bool reusePreviousInput)
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12バッファエンコード");
+        ThrowIfFailed(hr, "D3D12 buffer encode");
     }
 
     public void WriteAudio(float[] samples)
@@ -126,7 +126,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
             return;
 
         var hr = NativeEncoderInterop.FveWriteAudioFloat(_handle, samples, (uint)samples.Length);
-        ThrowIfFailed(hr, "音声データの書き込み");
+        ThrowIfFailed(hr, "Write audio");
     }
 
     public void FinalizeOutput()
@@ -136,7 +136,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 
         _finalized = true;
         var hr = NativeEncoderInterop.FveFinalizeEncoder(_handle);
-        ThrowIfFailed(hr, "MP4のファイナライズ");
+        ThrowIfFailed(hr, "MP4 finalize");
     }
 
     public void Dispose()
@@ -175,7 +175,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         var detail = NativeEncoderInterop.GetLastErrorMessage();
         throw new InvalidOperationException(
             string.IsNullOrEmpty(detail)
-                ? $"{operation}に失敗しました (0x{hr:X8})"
-                : $"{operation}に失敗しました: {detail}");
+                ? $"{operation} failed (0x{hr:X8})"
+                : $"{operation} failed: {detail}");
     }
 }

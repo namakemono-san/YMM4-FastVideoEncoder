@@ -119,7 +119,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         catch (Exception ex)
         {
             _disabled = true;
-            Log.Default.Write($"[YMM4 Fast Video Encoder] 項目単位キャッシュを無効化して描画を続行します: {ex.Message}");
+            Log.Default.Write($"[YMM4 Fast Video Encoder] Disabling item render cache and continuing: {ex.Message}");
         }
     }
 

@@ -187,7 +187,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 }
                 catch (Exception ex)
                 {
-                    Log.Default.Write($"[YMM4 Fast Video Encoder] GPU共有テクスチャの作成に失敗したためCPU経由に切り替えます: {ex.Message}");
+                    Log.Default.Write($"[YMM4 Fast Video Encoder] Failed to create shared GPU textures, switching to CPU path: {ex.Message}");
                     if (_gpuSlots is not null)
                     {
                         foreach (var slot in _gpuSlots)
@@ -281,7 +281,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         {
             var skipped = Volatile.Read(ref _totalSkippedFrames);
             if (_useItemRenderCache || skipped > 0)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] キャッシュ・スキップ統計: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
+                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
             _timing.WriteLog(status);
         }
     }
@@ -307,7 +307,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             {
                 _fallbackSequential = true;
                 if (_workerError is not null)
-                    Log.Default.Write($"[YMM4 Fast Video Encoder] 並列描画に失敗したためフレーム {frame} から逐次描画に切り替えます。", _workerError);
+                    Log.Default.Write($"[YMM4 Fast Video Encoder] Parallel rendering failed, falling back to sequential rendering from frame {frame}.", _workerError);
             }
             else
             {
@@ -462,11 +462,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
     private void RenderAndWriteSequentialFrame(int frame)
     {
-        var outputContext = _outputContext ?? throw new InvalidOperationException("描画コンテキストが初期化されていません。");
+        var outputContext = _outputContext ?? throw new InvalidOperationException("Render context is not initialized.");
         if (_fallbackSource is null)
         {
             if (!_scene.TryCreateVideoSource(outputContext, out _fallbackSource) || _fallbackSource is null)
-                throw new InvalidOperationException("逐次フォールバック用のタイムラインを作成できませんでした。");
+                throw new InvalidOperationException("Failed to create timeline source for sequential fallback.");
 
             if (_useItemRenderCache)
                 _fallbackCache = new ItemRenderCache(_width, _height);
@@ -518,7 +518,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             using var devices = new GraphicsDevices();
             using var context = devices.CreateContext();
             if (!_scene.TryCreateVideoSource(context, out var source))
-                throw new InvalidOperationException("描画用のタイムラインを作成できませんでした。");
+                throw new InvalidOperationException("Failed to create timeline source for rendering.");
 
             using var cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
             using var ownedSource = source;

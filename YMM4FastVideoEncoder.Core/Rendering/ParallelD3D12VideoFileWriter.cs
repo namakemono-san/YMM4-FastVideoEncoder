@@ -95,7 +95,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             for (var i = 1; i < sessionCount; i++)
             {
                 if (!firstSps.AsSpan().SequenceEqual(_sessions[i]!.SpsPps))
-                    throw new InvalidOperationException("マルチセッション間で H.264 SPS/PPS が一致しませんでした。");
+                    throw new InvalidOperationException("H.264 SPS/PPS mismatch across multi-session encoders.");
             }
 
             createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, firstSps, firstSession.ProfileIdc, firstSession.LevelIdc);
@@ -136,7 +136,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 Monitor.Wait(_sync);
 
             if (_muxError is not null)
-                throw new InvalidOperationException("MP4書き出しスレッドでエラーが発生しました。", _muxError);
+                throw new InvalidOperationException("An error occurred on the MP4 muxer thread.", _muxError);
 
             _pendingAudio.Enqueue(copy);
             Monitor.PulseAll(_sync);
@@ -195,7 +195,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             _cancellation.Dispose();
             var skipped = Volatile.Read(ref _totalSkippedFrames);
             if (_useItemRenderCache || skipped > 0)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] キャッシュ・スキップ統計: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
+                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
             _timing.WriteLog(status);
         }
     }
@@ -248,7 +248,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                             {
                                 _fallbackSequential = true;
                                 if (_workerError is not null)
-                                    Log.Default.Write($"[YMM4 Fast Video Encoder] マルチセッションエンコードに失敗したためフレーム {_startFrame + _nextOutputFrame} から逐次エンコードに切り替えます。", _workerError);
+                                    Log.Default.Write($"[YMM4 Fast Video Encoder] Multi-session encoding failed, falling back to sequential encoding from frame {_startFrame + _nextOutputFrame}.", _workerError);
                             }
 
                             needSequential = true;
@@ -303,7 +303,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             _fallbackDevices = new GraphicsDevices();
             _fallbackContext = _fallbackDevices.CreateContext();
             if (!_scene.TryCreateVideoSource(_fallbackContext, out _fallbackSource) || _fallbackSource is null)
-                throw new InvalidOperationException("逐次フォールバック用のタイムラインを作成できませんでした。");
+                throw new InvalidOperationException("Failed to create timeline source for sequential fallback.");
 
             if (_useItemRenderCache)
                 _fallbackCache = new ItemRenderCache(_width, _height);
@@ -355,7 +355,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             using var devices = new GraphicsDevices();
             using var context = devices.CreateContext();
             if (!_scene.TryCreateVideoSource(context, out var source))
-                throw new InvalidOperationException("描画用のタイムラインを作成できませんでした。");
+                throw new InvalidOperationException("Failed to create timeline source for rendering.");
 
             using var cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
             using var ownedSource = source;
@@ -485,7 +485,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             }
             catch (Exception ex)
             {
-                Log.Default.Write($"[YMM4 Fast Video Encoder] フォールバックエンコーダのフラッシュに失敗しました: {ex.Message}");
+                Log.Default.Write($"[YMM4 Fast Video Encoder] Failed to flush fallback encoder: {ex.Message}");
             }
 
             _fallbackEncoder.Dispose();

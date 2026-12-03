@@ -19,7 +19,7 @@ internal static class SceneLocator
 
             return TryLoadFromCommandLine(videoInfo, out var cliScene, out var cliReason)
                 ? new Result(cliScene, string.Empty)
-                : new Result(null, cliReason ?? "書き出し中のシーンが見つかりません");
+                : new Result(null, cliReason ?? "Active export scene not found");
         }
         catch (Exception ex)
         {
@@ -45,14 +45,14 @@ internal static class SceneLocator
         var fullPath = Path.GetFullPath(inputPath);
         if (!File.Exists(fullPath))
         {
-            reason = $"プロジェクトファイルが見つかりません: {fullPath}";
+            reason = $"Project file not found: {fullPath}";
             return false;
         }
 
         var project = YukkuriMovieMaker.Json.Json.Load<Project>(fullPath);
         if (project is null)
         {
-            reason = $"プロジェクトの読み込みに失敗しました: {fullPath}";
+            reason = $"Failed to load project file: {fullPath}";
             return false;
         }
 
@@ -66,7 +66,7 @@ internal static class SceneLocator
         var candidate = new Scene(timeline, scenes, []);
         if (!MatchesVideoInfo(candidate.Timeline.VideoInfo, videoInfo))
         {
-            reason = "コマンドラインから読み込んだシーンの映像設定が一致しません";
+            reason = "Video settings of the scene loaded from command line do not match";
             return false;
         }
 

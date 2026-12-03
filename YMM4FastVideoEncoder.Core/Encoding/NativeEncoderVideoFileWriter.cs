@@ -36,7 +36,7 @@ internal sealed class NativeEncoderVideoFileWriter(IVideoEncoderSession session,
     public void WriteDuplicateVideo()
     {
         if (!_hasEncodedFrame)
-            throw new InvalidOperationException("直前のフレームが存在しません。");
+            throw new InvalidOperationException("No previous frame exists.");
 
         session.EncodeDuplicateFrame();
     }
