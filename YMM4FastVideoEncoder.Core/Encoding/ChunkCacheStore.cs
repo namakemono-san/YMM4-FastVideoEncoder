@@ -1,11 +1,14 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
+using YMM4FastVideoEncoder.Core.Internals;
 using YMM4FastVideoEncoder.Core.Rendering;
 using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Plugin;
 using YukkuriMovieMaker.Plugin.Effects;
 using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
+using YukkuriMovieMaker.Settings;
 
 namespace YMM4FastVideoEncoder.Core.Encoding;
 
@@ -21,7 +24,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
         : cacheDirectory;
     private readonly long _maxCacheBytes = Math.Max(64L * 1024 * 1024, maxCacheBytes);
 
-    public static bool HasAnyCacheableChunk(Scene scene, IReadOnlyList<(int Start, int End)> chunks)
+    public static bool HasAnyCacheableChunk(Scene scene, IReadOnlyList<(int Start, int End)> chunks, bool useItemRenderCache = true)
     {
         if (chunks.Count == 0)
             return false;
@@ -49,7 +52,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
                 if (itemEnd <= chunkStart || itemStart >= chunkEnd)
                     continue;
 
-                if (Context.IsItemCacheable(item))
+                if (Context.IsItemCacheable(item, useItemRenderCache))
                     continue;
 
                 cacheable = false;
@@ -67,6 +70,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
     {
         private readonly byte[] _baseHashInput;
         private readonly List<IItem> _relevantItems;
+        private readonly bool _useItemRenderCache;
         private readonly ConcurrentDictionary<object, string> _jsonCache = new(ReferenceEqualityComparer.Instance);
         private readonly ConcurrentDictionary<string, string?> _pathFingerprintCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -82,6 +86,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             uint levelIdc,
             bool useItemRenderCache)
         {
+            _useItemRenderCache = useItemRenderCache;
             _relevantItems = [];
             var timeline = scene.Timeline;
             foreach (var item in timeline.Items)
@@ -106,7 +111,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
 
             using var ms = new MemoryStream();
             using var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-            bw.Write("FVEC-v1");
+            bw.Write("FVEC-v2");
             var pluginAsm = typeof(FastVideoEncoderPlugin).Assembly;
             bw.Write(pluginAsm.GetName().Version?.ToString() ?? string.Empty);
             bw.Write(pluginAsm.ManifestModule.ModuleVersionId.ToByteArray());
@@ -126,6 +131,9 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             bw.Write(spsPps.Length);
             bw.Write(spsPps);
             bw.Write(useItemRenderCache);
+            var ymmSettings = SettingsBase<YMMSettings>.Default;
+            bw.Write((int)ymmSettings.GetZoomMode());
+            bw.Write((int)ymmSettings.GetVoiceUpsamplingMode());
             bw.Write(YukkuriMovieMaker.Json.Json.GetJsonText(timeline.VideoInfo));
             bw.Write(YukkuriMovieMaker.Json.Json.GetJsonText(timeline.LayerSettings));
             bw.Flush();
@@ -189,14 +197,14 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
                     break;
 
                 case ShapeItem shape:
-                    if (shape.ShapeParameter is not GeometryShapeParameterBase || !AreEffectsDeterministic(shape.VideoEffects))
+                    if (!IsDeterministicGeometryShape(shape.ShapeParameter) || !AreEffectsDeterministic(shape.VideoEffects))
                         return false;
                     AppendTypeIdentity(hash, shape.ShapeParameter.GetType());
                     AppendEffectAssemblies(hash, shape.VideoEffects);
                     break;
 
                 case EffectItem effectItem:
-                    if (effectItem.ShapeParameter is not GeometryShapeParameterBase || !AreEffectsDeterministic(effectItem.VideoEffects))
+                    if (!IsDeterministicGeometryShape(effectItem.ShapeParameter) || !AreEffectsDeterministic(effectItem.VideoEffects))
                         return false;
                     AppendTypeIdentity(hash, effectItem.ShapeParameter.GetType());
                     AppendEffectAssemblies(hash, effectItem.VideoEffects);
@@ -205,7 +213,10 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
                 case TachieItem tachie:
                     if (!AreEffectsDeterministic(tachie.VideoEffects))
                         return false;
-                    if (!IsBuiltInTachieParameter(tachie.TachieItemParameter) || !IsBuiltInTachieParameter(tachie.Character.TachieCharacterParameter))
+                    var characterParam = GetTachieCharacterParameter(tachie.Character);
+                    if (!IsBuiltInTachieParameter(tachie.TachieItemParameter) || !IsBuiltInTachieParameter(characterParam))
+                        return false;
+                    if (!_useItemRenderCache && YmmAccessors.HasAnimationTachieRandomBlink(characterParam))
                         return false;
                     AppendEffectAssemblies(hash, tachie.VideoEffects);
                     if (!TryAppendCharacter(hash, tachie.Character))
@@ -222,6 +233,8 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
                     AppendEffectAssemblies(hash, voice.JimakuVideoEffects);
                     AppendEffectAssemblies(hash, voice.TachieFaceEffects);
                     if (!TryAppendCharacter(hash, voice.Character))
+                        return false;
+                    if (TryGetCustomVoiceFilePath(voice) is { } customVoicePath && !TryAppendPathFingerprint(hash, customVoicePath))
                         return false;
                     break;
 
@@ -243,8 +256,14 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             return item is not IFileItem fileItem || TryAppendFiles(hash, fileItem);
         }
 
-        private bool TryAppendCharacter(IncrementalHash hash, Character character)
+        private bool TryAppendCharacter(IncrementalHash hash, Character? character)
         {
+            if (character is null)
+            {
+                AppendString(hash, "<null-character>");
+                return true;
+            }
+
             AppendString(hash, GetCachedJson(character));
             return TryAppendFiles(hash, character);
         }
@@ -258,14 +277,65 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             paths.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (var rawPath in paths)
             {
-                var fingerprint = _pathFingerprintCache.GetOrAdd(rawPath, ComputePathFingerprint);
-                if (fingerprint is null)
+                if (!TryAppendPathFingerprint(hash, rawPath))
                     return false;
-                AppendString(hash, fingerprint);
             }
 
             return true;
         }
+
+        private bool TryAppendPathFingerprint(IncrementalHash hash, string rawPath)
+        {
+            var fingerprint = _pathFingerprintCache.GetOrAdd(rawPath, ComputePathFingerprint);
+            if (fingerprint is null)
+                return false;
+            AppendString(hash, fingerprint);
+
+            if (!rawPath.EndsWith(".psd", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            var sidecarPath = GetPsdSidecarPath(rawPath);
+            if (sidecarPath is null)
+                return true;
+
+            var sidecarFingerprint = _pathFingerprintCache.GetOrAdd(sidecarPath, ComputeOptionalFileFingerprint);
+            AppendString(hash, sidecarFingerprint ?? "PSD_SIDECAR|MISSING");
+            return true;
+        }
+
+        private static string? TryGetCustomVoiceFilePath(VoiceItem voice)
+        {
+            if (string.IsNullOrWhiteSpace(voice.Hatsuon))
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(voice.FilePath)
+                && string.Equals(voice.FilePath, voice.Hatsuon, StringComparison.OrdinalIgnoreCase))
+            {
+                return voice.Hatsuon;
+            }
+
+            return File.Exists(voice.Hatsuon) ? voice.Hatsuon : null;
+        }
+
+        private static string? GetPsdSidecarPath(string psdPath)
+        {
+            try
+            {
+                var fullPath = Path.GetFullPath(psdPath);
+                var dir = Path.GetDirectoryName(fullPath);
+                var stem = Path.GetFileNameWithoutExtension(fullPath);
+                if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(stem))
+                    return null;
+                return Path.Combine(dir, $"{stem}-ymm.json");
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string? ComputeOptionalFileFingerprint(string fullPath)
+            => File.Exists(fullPath) ? ComputePathFingerprint(fullPath) : null;
 
         private string GetCachedJson(object target)
             => _jsonCache.GetOrAdd(target, static obj => YukkuriMovieMaker.Json.Json.GetJsonText(obj));
@@ -333,16 +403,23 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
                     || asmName.StartsWith("YukkuriMovieMaker.Plugin.Tachie.", StringComparison.Ordinal));
         }
 
-        internal static bool IsItemCacheable(IItem item) => item switch
+        private static object? GetTachieCharacterParameter(Character? character) => character?.TachieCharacterParameter;
+
+        private static bool IsDeterministicGeometryShape(object? shapeParameter)
+            => shapeParameter is GeometryShapeParameterBase geometry
+                && (geometry is not Animatable animatable || ItemRenderCache.HasOnlyDeterministicBrushes(animatable));
+
+        internal static bool IsItemCacheable(IItem item, bool useItemRenderCache = true) => item switch
         {
             ImageItem image => AreEffectsDeterministic(image.VideoEffects),
             TextItem text => AreEffectsDeterministic(text.VideoEffects),
             VideoItem video => AreEffectsDeterministic(video.VideoEffects),
-            ShapeItem shape => shape.ShapeParameter is GeometryShapeParameterBase && AreEffectsDeterministic(shape.VideoEffects),
-            EffectItem effectItem => effectItem.ShapeParameter is GeometryShapeParameterBase && AreEffectsDeterministic(effectItem.VideoEffects),
+            ShapeItem shape => IsDeterministicGeometryShape(shape.ShapeParameter) && AreEffectsDeterministic(shape.VideoEffects),
+            EffectItem effectItem => IsDeterministicGeometryShape(effectItem.ShapeParameter) && AreEffectsDeterministic(effectItem.VideoEffects),
             TachieItem tachie => AreEffectsDeterministic(tachie.VideoEffects)
                 && IsBuiltInTachieParameter(tachie.TachieItemParameter)
-                && IsBuiltInTachieParameter(tachie.Character.TachieCharacterParameter),
+                && IsBuiltInTachieParameter(GetTachieCharacterParameter(tachie.Character))
+                && (useItemRenderCache || !YmmAccessors.HasAnimationTachieRandomBlink(GetTachieCharacterParameter(tachie.Character))),
             VoiceItem voice => AreEffectsDeterministic(((IVideoItem)voice).VideoEffects)
                 && AreEffectsDeterministic(voice.JimakuVideoEffects)
                 && AreEffectsDeterministic(voice.TachieFaceEffects),

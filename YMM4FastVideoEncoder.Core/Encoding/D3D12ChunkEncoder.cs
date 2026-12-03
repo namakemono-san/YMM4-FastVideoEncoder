@@ -12,6 +12,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     private readonly Action<EncodedVideoPacket> _onPacket;
     private GCHandle _selfHandle;
     private nint _handle;
+    private Exception? _callbackError;
     private bool _disposed;
 
     public byte[] SpsPps { get; }
@@ -72,7 +73,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
                 ProfileIdc = profileIdc;
                 LevelIdc = levelIdc;
-                SpsPps = headerBuf[..(int)Math.Min(headerSize, (uint)headerBuf.Length)].ToArray();
+                SpsPps = [.. headerBuf[..(int)Math.Min(headerSize, (uint)headerBuf.Length)]];
             }
         }
         catch
@@ -98,6 +99,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
         ThrowIfFailed(hr, "D3D12 frame encode");
+        ThrowIfCallbackFailed();
     }
 
     public void EncodeDuplicateFrame()
@@ -105,6 +107,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
         ThrowIfFailed(hr, "D3D12 duplicate frame encode");
+        ThrowIfCallbackFailed();
     }
 
     public void EncodeBgraBuffer(byte[] bgraPixels, int stride, bool reusePreviousInput)
@@ -112,6 +115,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
         ThrowIfFailed(hr, "D3D12 buffer encode");
+        ThrowIfCallbackFailed();
     }
 
     public void FlushChunk()
@@ -121,6 +125,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
         var hr = NativeEncoderInterop.FveFlushChunk(_handle);
         ThrowIfFailed(hr, "D3D12 flush chunk");
+        ThrowIfCallbackFailed();
     }
 
     public void Dispose()
@@ -149,14 +154,30 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         if (userData == 0)
             return;
 
-        var instance = (D3D12PacketEncoderSession?)GCHandle.FromIntPtr(userData).Target;
-        if (instance is null)
-            return;
+        D3D12PacketEncoderSession? instance = null;
+        try
+        {
+            instance = (D3D12PacketEncoderSession?)GCHandle.FromIntPtr(userData).Target;
+            if (instance is null)
+                return;
 
-        var bytes = size > 0 && data is not null
-            ? new ReadOnlySpan<byte>(data, (int)size).ToArray()
-            : [];
-        instance._onPacket(new EncodedVideoPacket(frameIndex, isIdr != 0, bytes));
+            var bytes = size > 0 && data is not null
+                ? new ReadOnlySpan<byte>(data, (int)size).ToArray()
+                : [];
+            instance._onPacket(new EncodedVideoPacket(frameIndex, isIdr != 0, bytes));
+        }
+        catch (Exception ex)
+        {
+            if (instance is not null)
+                Interlocked.CompareExchange(ref instance._callbackError, ex, null);
+        }
+    }
+
+    private void ThrowIfCallbackFailed()
+    {
+        var error = Interlocked.Exchange(ref _callbackError, null);
+        if (error is not null)
+            throw new InvalidOperationException("D3D12 packet callback failed.", error);
     }
 
     private static void ThrowIfFailed(int hr, string operation)
