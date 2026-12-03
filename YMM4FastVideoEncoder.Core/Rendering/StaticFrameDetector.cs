@@ -8,24 +8,23 @@ namespace YMM4FastVideoEncoder.Core.Rendering;
 
 internal sealed class StaticFrameDetector
 {
-    private readonly Timeline timeline;
-    private readonly int fps;
-    private readonly List<IVideoItem> visibleVideoItems = [];
-    private readonly List<IItem> visibleFaceItems = [];
+    private readonly int _fps;
+    private readonly List<IVideoItem> _visibleVideoItems = [];
+    private readonly List<IItem> _visibleFaceItems = [];
 
     public StaticFrameDetector(Scene scene)
     {
-        timeline = scene.Timeline;
-        fps = Math.Max(1, scene.FPS);
+        var timeline = scene.Timeline;
+        _fps = Math.Max(1, scene.FPS);
         foreach (var item in timeline.Items)
         {
             if (item.IsHidden || !IsLayerVisible(timeline, item.Layer))
                 continue;
 
             if (item is IVideoItem videoItem)
-                visibleVideoItems.Add(videoItem);
+                _visibleVideoItems.Add(videoItem);
             if (item is TachieFaceItem or VoiceItem)
-                visibleFaceItems.Add(item);
+                _visibleFaceItems.Add(item);
         }
     }
 
@@ -35,7 +34,7 @@ internal sealed class StaticFrameDetector
             return false;
 
         var prevFrame = frame - 1;
-        foreach (var faceItem in visibleFaceItems)
+        foreach (var faceItem in _visibleFaceItems)
         {
             var prevActive = IsActiveAt(faceItem, prevFrame);
             var currActive = IsActiveAt(faceItem, frame);
@@ -44,7 +43,7 @@ internal sealed class StaticFrameDetector
         }
 
         Dictionary<IVideoItem, ISource>? tachieSources = null;
-        foreach (var item in visibleVideoItems)
+        foreach (var item in _visibleVideoItems)
         {
             var prevActive = IsActiveAt(item, prevFrame);
             var currActive = IsActiveAt(item, frame);
@@ -74,15 +73,15 @@ internal sealed class StaticFrameDetector
         if (!IsItemTypeStaticBetween(item, prevItemFrame, currItemFrame, itemLength, renderedSource, ref tachieSources))
             return false;
 
-        if (!IsFadeStatic(item.FadeIn, item.FadeOut, prevItemFrame, currItemFrame, itemLength, fps))
+        if (!IsFadeStatic(item.FadeIn, item.FadeOut, prevItemFrame, currItemFrame, itemLength, _fps))
             return false;
 
-        if (!IsAnimationEqual(item.X, prevItemFrame, currItemFrame, itemLength, fps)
-            || !IsAnimationEqual(item.Y, prevItemFrame, currItemFrame, itemLength, fps)
-            || !IsAnimationEqual(item.Z, prevItemFrame, currItemFrame, itemLength, fps)
-            || !IsAnimationEqual(item.Opacity, prevItemFrame, currItemFrame, itemLength, fps)
-            || !IsAnimationEqual(item.Zoom, prevItemFrame, currItemFrame, itemLength, fps)
-            || !IsAnimationEqual(item.Rotation, prevItemFrame, currItemFrame, itemLength, fps))
+        if (!IsAnimationEqual(item.X, prevItemFrame, currItemFrame, itemLength, _fps)
+            || !IsAnimationEqual(item.Y, prevItemFrame, currItemFrame, itemLength, _fps)
+            || !IsAnimationEqual(item.Z, prevItemFrame, currItemFrame, itemLength, _fps)
+            || !IsAnimationEqual(item.Opacity, prevItemFrame, currItemFrame, itemLength, _fps)
+            || !IsAnimationEqual(item.Zoom, prevItemFrame, currItemFrame, itemLength, _fps)
+            || !IsAnimationEqual(item.Rotation, prevItemFrame, currItemFrame, itemLength, _fps))
             return false;
 
         foreach (var effect in item.VideoEffects)
@@ -91,7 +90,7 @@ internal sealed class StaticFrameDetector
                 continue;
             if (!ItemRenderCache.IsDeterministicEffect(effect))
                 return false;
-            if (effect is Animatable animatable && !AreAnimatablesEqual(animatable, prevItemFrame, currItemFrame, itemLength, fps))
+            if (effect is Animatable animatable && !AreAnimatablesEqual(animatable, prevItemFrame, currItemFrame, itemLength, _fps))
                 return false;
         }
 
@@ -114,35 +113,35 @@ internal sealed class StaticFrameDetector
             case TextItem text:
                 if (text.DisplayInterval > 0 || text.HideInterval > 0 || HasControlTag(text.Text))
                     return false;
-                return IsAnimationEqual(text.FontSize, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(text.LineHeight2, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(text.LetterSpacing2, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(text.MaxWidth, prevItemFrame, currItemFrame, itemLength, fps);
+                return IsAnimationEqual(text.FontSize, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(text.LineHeight2, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(text.LetterSpacing2, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(text.MaxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
 
             case VoiceItem voice:
-                var useCharacter = voice.JimakuVisibility == JimakuVisibility.UseCharacterSetting && voice.Character is not null;
-                var displayInterval = useCharacter ? voice.Character!.DisplayInterval : voice.DisplayInterval;
-                var hideInterval = useCharacter ? voice.Character!.HideInterval : voice.HideInterval;
+                var useCharacter = voice.JimakuVisibility == JimakuVisibility.UseCharacterSetting;
+                var displayInterval = useCharacter ? voice.Character.DisplayInterval : voice.DisplayInterval;
+                var hideInterval = useCharacter ? voice.Character.HideInterval : voice.HideInterval;
                 if (displayInterval > 0 || hideInterval > 0 || HasControlTag(voice.Serif))
                     return false;
 
-                var fontSize = useCharacter ? voice.Character!.FontSize : voice.FontSize;
-                var lineHeight = useCharacter ? voice.Character!.LineHeight2 : voice.LineHeight2;
-                var letterSpacing = useCharacter ? voice.Character!.LetterSpacing2 : voice.LetterSpacing2;
-                var maxWidth = useCharacter ? voice.Character!.MaxWidth : voice.MaxWidth;
-                return IsAnimationEqual(fontSize, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(lineHeight, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(letterSpacing, prevItemFrame, currItemFrame, itemLength, fps)
-                    && IsAnimationEqual(maxWidth, prevItemFrame, currItemFrame, itemLength, fps);
+                var fontSize = useCharacter ? voice.Character.FontSize : voice.FontSize;
+                var lineHeight = useCharacter ? voice.Character.LineHeight2 : voice.LineHeight2;
+                var letterSpacing = useCharacter ? voice.Character.LetterSpacing2 : voice.LetterSpacing2;
+                var maxWidth = useCharacter ? voice.Character.MaxWidth : voice.MaxWidth;
+                return IsAnimationEqual(fontSize, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(lineHeight, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(letterSpacing, prevItemFrame, currItemFrame, itemLength, _fps)
+                    && IsAnimationEqual(maxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
 
             case ShapeItem shape:
                 if (shape.ShapeParameter is not GeometryShapeParameterBase geometry)
                     return false;
-                if (geometry.ToParameterHashCode(prevItemFrame, itemLength, fps).ToHashCode()
-                    != geometry.ToParameterHashCode(currItemFrame, itemLength, fps).ToHashCode())
+                if (geometry.ToParameterHashCode(prevItemFrame, itemLength, _fps).ToHashCode()
+                    != geometry.ToParameterHashCode(currItemFrame, itemLength, _fps).ToHashCode())
                     return false;
                 return geometry is not Animatable shapeAnimatable
-                    || AreAnimatablesEqual(shapeAnimatable, prevItemFrame, currItemFrame, itemLength, fps);
+                    || AreAnimatablesEqual(shapeAnimatable, prevItemFrame, currItemFrame, itemLength, _fps);
 
             case TachieItem:
                 if (renderedSource is null)
@@ -171,10 +170,7 @@ internal sealed class StaticFrameDetector
         => frame >= item.Frame && frame < item.Frame + Math.Max(1, item.Length);
 
     private static bool IsLayerVisible(Timeline timeline, int layer)
-    {
-        var visibles = timeline.LayerSettings?.IsVisibles;
-        return visibles is null || layer < 0 || visibles[layer];
-    }
+        => layer < 0 || timeline.LayerSettings.IsVisibles[layer];
 
     private static bool HasControlTag(string? text)
         => !string.IsNullOrEmpty(text) && text.Contains('<');
@@ -188,14 +184,11 @@ internal sealed class StaticFrameDetector
                 return false;
         }
 
-        if (fadeOut > 0)
-        {
-            var remainingSec = (double)(itemLength - currFrame) / fps;
-            if (remainingSec <= fadeOut)
-                return false;
-        }
+        if (fadeOut <= 0)
+            return true;
 
-        return true;
+        var remainingSec = (double)(itemLength - currFrame) / fps;
+        return remainingSec > fadeOut;
     }
 
     private static bool AreAnimatablesEqual(Animatable animatable, int prevFrame, int currFrame, int itemLength, int fps)
@@ -220,5 +213,6 @@ internal sealed class StaticFrameDetector
 
     private static bool IsAnimationEqual(Animation animation, int prevFrame, int currFrame, int itemLength, int fps)
         => animation.AnimationType == AnimationType.なし
-            || animation.GetValue(prevFrame, itemLength, fps) == animation.GetValue(currFrame, itemLength, fps);
+            || BitConverter.DoubleToInt64Bits(animation.GetValue(prevFrame, itemLength, fps))
+                == BitConverter.DoubleToInt64Bits(animation.GetValue(currFrame, itemLength, fps));
 }

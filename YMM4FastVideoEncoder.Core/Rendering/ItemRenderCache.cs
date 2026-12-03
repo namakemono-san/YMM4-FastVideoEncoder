@@ -10,13 +10,14 @@ using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Core.Rendering;
 
-internal sealed class ItemRenderCache : IDisposable
+internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDisposable
 {
     private const long MaxWorkerCacheBytes = 64L * 1024 * 1024;
     private const int MaxBitmapDimension = 4096;
 
-    private static readonly HashSet<string> DeterministicStandardEffects = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> DeterministicStandardEffects =
+    [
+        with(StringComparer.Ordinal),
         "YukkuriMovieMaker.Project.Effects.ArcBendEffect",
         "YukkuriMovieMaker.Project.Effects.BorderBlurEffect",
         "YukkuriMovieMaker.Project.Effects.CenterPointEffect",
@@ -67,48 +68,38 @@ internal sealed class ItemRenderCache : IDisposable
         "YukkuriMovieMaker.Project.Effects.TilingEffect",
         "YukkuriMovieMaker.Project.Effects.TintEffect",
         "YukkuriMovieMaker.Project.Effects.XYToPolarTransformEffect",
-        "YukkuriMovieMaker.Project.Effects.ZoomEffect",
-    };
+        "YukkuriMovieMaker.Project.Effects.ZoomEffect"
+    ];
 
-    private readonly Dictionary<ISourceOutput, CachingDrawingEffect> wrappers = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<ISourceOutput> activeOutputs = new(ReferenceEqualityComparer.Instance);
-    private readonly long maxSingleBitmapBytes;
-    private long cachedBytes;
-    private long hits;
-    private long bakes;
-    private bool disabled;
-    private bool disposed;
+    private readonly Dictionary<ISourceOutput, CachingDrawingEffect> _wrappers = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<ISourceOutput> _activeOutputs = [with(ReferenceEqualityComparer.Instance)];
+    private readonly long _maxSingleBitmapBytes = Math.Min(16L * 1024 * 1024, (long)frameWidth * frameHeight * 4L * 3L / 2L);
+    private long _cachedBytes;
+    private long _hits;
+    private long _bakes;
+    private bool _disabled;
+    private bool _disposed;
 
-    public long Hits => Volatile.Read(ref hits);
+    public long Hits => Volatile.Read(ref _hits);
 
-    public long Bakes => Volatile.Read(ref bakes);
-
-    public ItemRenderCache(int frameWidth, int frameHeight)
-    {
-        maxSingleBitmapBytes = Math.Min(16L * 1024 * 1024, (long)frameWidth * frameHeight * 4L * 3L / 2L);
-    }
+    public long Bakes => Volatile.Read(ref _bakes);
 
     public void Attach(ITimelineSource timelineSource)
     {
-        if (disabled || disposed)
+        if (_disabled || _disposed)
             return;
 
         try
         {
-            activeOutputs.Clear();
+            _activeOutputs.Clear();
             foreach (var entry in YmmAccessors.EnumerateTimelineResources(timelineSource))
             {
                 if (!IsCacheableItem(entry.Item, entry.Source, entry.ParentEffectCount))
                     continue;
 
-                var outputs = entry.Source.Outputs;
-                for (var i = 0; i < outputs.Count; i++)
+                foreach (var output in entry.Source.Outputs)
                 {
-                    var output = outputs[i];
-                    if (output is null)
-                        continue;
-
-                    activeOutputs.Add(output);
+                    _activeOutputs.Add(output);
                     if (output.DrawingEffect is CachingDrawingEffect)
                         continue;
                     if (output.DrawingEffect is not DrawingEffect)
@@ -116,18 +107,18 @@ internal sealed class ItemRenderCache : IDisposable
 
                     var wrapper = new CachingDrawingEffect(this, entry.Devices, entry.Item, entry.Source);
                     if (YmmAccessors.TryReplaceSourceOutputDrawingEffect(output, wrapper))
-                        wrappers[output] = wrapper;
+                        _wrappers[output] = wrapper;
                     else
                         wrapper.Dispose();
                 }
             }
 
-            if (wrappers.Count > activeOutputs.Count)
+            if (_wrappers.Count > _activeOutputs.Count)
                 PruneInactiveWrappers();
         }
         catch (Exception ex)
         {
-            disabled = true;
+            _disabled = true;
             Log.Default.Write($"[YMM4 Fast Video Encoder] 項目単位キャッシュを無効化して描画を続行します: {ex.Message}");
         }
     }
@@ -147,7 +138,7 @@ internal sealed class ItemRenderCache : IDisposable
             VoiceItem => true,
             ShapeItem shape => shape.ShapeParameter is GeometryShapeParameterBase,
             TachieItem => YmmAccessors.TryGetTachieStateHash(source, out _),
-            _ => false,
+            _ => false
         };
         if (!supported)
             return false;
@@ -165,24 +156,24 @@ internal sealed class ItemRenderCache : IDisposable
 
     public void Dispose()
     {
-        if (disposed)
+        if (_disposed)
             return;
 
-        disposed = true;
-        foreach (var wrapper in wrappers.Values)
+        _disposed = true;
+        foreach (var wrapper in _wrappers.Values)
             wrapper.ReleaseCache();
 
-        wrappers.Clear();
-        activeOutputs.Clear();
-        cachedBytes = 0;
+        _wrappers.Clear();
+        _activeOutputs.Clear();
+        _cachedBytes = 0;
     }
 
     private void PruneInactiveWrappers()
     {
         List<ISourceOutput>? stale = null;
-        foreach (var key in wrappers.Keys)
+        foreach (var key in _wrappers.Keys)
         {
-            if (activeOutputs.Contains(key))
+            if (_activeOutputs.Contains(key))
                 continue;
 
             stale ??= [];
@@ -194,22 +185,22 @@ internal sealed class ItemRenderCache : IDisposable
 
         foreach (var key in stale)
         {
-            if (wrappers.Remove(key, out var wrapper))
+            if (_wrappers.Remove(key, out var wrapper))
                 wrapper.ReleaseCache();
         }
     }
 
     private bool TryReserveBytes(long bytes)
     {
-        if (bytes <= 0 || bytes > maxSingleBitmapBytes)
+        if (bytes <= 0 || bytes > _maxSingleBitmapBytes)
             return false;
 
         while (true)
         {
-            var current = Volatile.Read(ref cachedBytes);
+            var current = Volatile.Read(ref _cachedBytes);
             if (current + bytes > MaxWorkerCacheBytes)
                 return false;
-            if (Interlocked.CompareExchange(ref cachedBytes, current + bytes, current) == current)
+            if (Interlocked.CompareExchange(ref _cachedBytes, current + bytes, current) == current)
                 return true;
         }
     }
@@ -217,36 +208,36 @@ internal sealed class ItemRenderCache : IDisposable
     private void ReleaseBytes(long bytes)
     {
         if (bytes > 0)
-            Interlocked.Add(ref cachedBytes, -bytes);
+            Interlocked.Add(ref _cachedBytes, -bytes);
     }
 
-    private void RecordHit() => Interlocked.Increment(ref hits);
+    private void RecordHit() => Interlocked.Increment(ref _hits);
 
-    private void RecordBake() => Interlocked.Increment(ref bakes);
+    private void RecordBake() => Interlocked.Increment(ref _bakes);
 
     private sealed class CachingDrawingEffect : DrawingEffect
     {
-        private readonly ItemRenderCache owner;
-        private readonly IGraphicsDevicesAndContext devices;
-        private readonly IVideoItem item;
-        private readonly ISource source;
-        private readonly ID2D1Image? baseOutput;
-        private ID2D1Bitmap1? bakedBitmap;
-        private ID2D1CommandList? cachedCommandList;
-        private long bakedBytes;
-        private long previousHash;
-        private long cachedHash;
-        private bool hasPreviousHash;
-        private bool hasCachedBitmap;
+        private readonly ItemRenderCache _owner;
+        private readonly IGraphicsDevicesAndContext _devices;
+        private readonly IVideoItem _item;
+        private readonly ISource _source;
+        private readonly ID2D1Image? _baseOutput;
+        private ID2D1Bitmap1? _bakedBitmap;
+        private ID2D1CommandList? _cachedCommandList;
+        private long _bakedBytes;
+        private long _previousHash;
+        private long _cachedHash;
+        private bool _hasPreviousHash;
+        private bool _hasCachedBitmap;
 
         public CachingDrawingEffect(ItemRenderCache owner, IGraphicsDevicesAndContext devices, IVideoItem item, ISource source)
             : base(devices)
         {
-            this.owner = owner;
-            this.devices = devices;
-            this.item = item;
-            this.source = source;
-            baseOutput = effectOutput;
+            _owner = owner;
+            _devices = devices;
+            _item = item;
+            _source = source;
+            _baseOutput = effectOutput;
         }
 
         public override DrawDescription Update(EffectDescription effectDescription)
@@ -254,45 +245,45 @@ internal sealed class ItemRenderCache : IDisposable
             if (!TryComputeStateHash(effectDescription, out var stateHash))
             {
                 InvalidateCache();
-                hasPreviousHash = false;
-                effectOutput = baseOutput;
+                _hasPreviousHash = false;
+                effectOutput = _baseOutput;
                 return base.Update(effectDescription);
             }
 
-            if (hasCachedBitmap && stateHash == cachedHash && cachedCommandList is not null)
+            if (_hasCachedBitmap && stateHash == _cachedHash && _cachedCommandList is not null)
             {
-                effectOutput = cachedCommandList;
-                owner.RecordHit();
+                effectOutput = _cachedCommandList;
+                _owner.RecordHit();
                 return effectDescription.DrawDescription;
             }
 
-            effectOutput = baseOutput;
+            effectOutput = _baseOutput;
             var result = base.Update(effectDescription);
             if (IsEmptyDraw(effectDescription.DrawDescription))
             {
                 InvalidateCache();
-                previousHash = stateHash;
-                hasPreviousHash = true;
+                _previousHash = stateHash;
+                _hasPreviousHash = true;
                 return result;
             }
 
-            if (hasPreviousHash && stateHash == previousHash && baseOutput is not null && TryBake(baseOutput, stateHash))
+            if (_hasPreviousHash && stateHash == _previousHash && _baseOutput is not null && TryBake(_baseOutput, stateHash))
             {
-                effectOutput = cachedCommandList;
-                owner.RecordBake();
+                effectOutput = _cachedCommandList;
+                _owner.RecordBake();
                 return result;
             }
 
             InvalidateCache();
-            previousHash = stateHash;
-            hasPreviousHash = true;
+            _previousHash = stateHash;
+            _hasPreviousHash = true;
             return result;
         }
 
         public void ReleaseCache()
         {
             InvalidateCache();
-            effectOutput = baseOutput;
+            effectOutput = _baseOutput;
         }
 
         protected override void Dispose(bool disposing)
@@ -300,7 +291,7 @@ internal sealed class ItemRenderCache : IDisposable
             if (disposing)
             {
                 InvalidateCache();
-                effectOutput = baseOutput;
+                effectOutput = _baseOutput;
             }
 
             base.Dispose(disposing);
@@ -313,9 +304,9 @@ internal sealed class ItemRenderCache : IDisposable
                 return false;
 
             var hash = new HashCode();
-            if (item is TachieItem)
+            if (_item is TachieItem)
             {
-                if (!YmmAccessors.TryGetTachieStateHash(source, out var tachieHash))
+                if (!YmmAccessors.TryGetTachieStateHash(_source, out var tachieHash))
                     return false;
                 hash.Add(tachieHash);
             }
@@ -338,10 +329,10 @@ internal sealed class ItemRenderCache : IDisposable
             var length = Math.Max(1, desc.ItemDuration.Frame);
             var fps = Math.Max(1, desc.FPS);
 
-            if (item is ShapeItem { ShapeParameter: GeometryShapeParameterBase shapeParam })
+            if (_item is ShapeItem { ShapeParameter: GeometryShapeParameterBase shapeParam })
                 hash.Add(shapeParam.ToParameterHashCode(frame, length, fps).ToHashCode());
 
-            foreach (var effect in item.VideoEffects)
+            foreach (var effect in _item.VideoEffects)
             {
                 if (!effect.IsEnabled)
                     continue;
@@ -376,7 +367,7 @@ internal sealed class ItemRenderCache : IDisposable
 
         private bool TryBake(ID2D1Image sourceImage, long stateHash)
         {
-            var dc = devices.DeviceContext;
+            var dc = _devices.DeviceContext;
             var bounds = dc.GetImageLocalBounds(sourceImage);
             if (!float.IsFinite(bounds.Left) || !float.IsFinite(bounds.Top)
                 || !float.IsFinite(bounds.Right) || !float.IsFinite(bounds.Bottom))
@@ -393,14 +384,14 @@ internal sealed class ItemRenderCache : IDisposable
 
             var bytes = (long)width * height * 4L;
             InvalidateCache();
-            if (!owner.TryReserveBytes(bytes))
+            if (!_owner.TryReserveBytes(bytes))
                 return false;
 
             ID2D1Bitmap1? bitmap = null;
             ID2D1CommandList? commandList = null;
             try
             {
-                bitmap = dc.CreateNotInitializedBitmap(width, height, BitmapOptions.Target);
+                bitmap = dc.CreateNotInitializedBitmap(width, height);
                 dc.Target = bitmap;
                 dc.BeginDraw();
                 try
@@ -428,43 +419,43 @@ internal sealed class ItemRenderCache : IDisposable
                 }
 
                 commandList.Close();
-                bakedBitmap = bitmap;
-                cachedCommandList = commandList;
-                bakedBytes = bytes;
-                cachedHash = stateHash;
-                hasCachedBitmap = true;
+                _bakedBitmap = bitmap;
+                _cachedCommandList = commandList;
+                _bakedBytes = bytes;
+                _cachedHash = stateHash;
+                _hasCachedBitmap = true;
                 return true;
             }
             catch
             {
                 commandList?.Dispose();
                 bitmap?.Dispose();
-                owner.ReleaseBytes(bytes);
+                _owner.ReleaseBytes(bytes);
                 return false;
             }
         }
 
         private void InvalidateCache()
         {
-            if (cachedCommandList is not null)
+            if (_cachedCommandList is not null)
             {
-                cachedCommandList.Dispose();
-                cachedCommandList = null;
+                _cachedCommandList.Dispose();
+                _cachedCommandList = null;
             }
 
-            if (bakedBitmap is not null)
+            if (_bakedBitmap is not null)
             {
-                bakedBitmap.Dispose();
-                bakedBitmap = null;
+                _bakedBitmap.Dispose();
+                _bakedBitmap = null;
             }
 
-            if (bakedBytes > 0)
+            if (_bakedBytes > 0)
             {
-                owner.ReleaseBytes(bakedBytes);
-                bakedBytes = 0;
+                _owner.ReleaseBytes(_bakedBytes);
+                _bakedBytes = 0;
             }
 
-            hasCachedBitmap = false;
+            _hasCachedBitmap = false;
         }
 
         private static bool IsEmptyDraw(DrawDescription d)

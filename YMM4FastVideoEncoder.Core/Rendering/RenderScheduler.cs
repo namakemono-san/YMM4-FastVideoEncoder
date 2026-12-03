@@ -17,7 +17,6 @@ internal static class RenderScheduler
         int Workers,
         int WindowSize,
         bool UseGpuRing,
-        bool HasVideoItems,
         IReadOnlyList<(int Start, int End)> Chunks,
         int[] VideoBoundaries,
         ulong AvailableVramBytes);
@@ -28,24 +27,21 @@ internal static class RenderScheduler
     private const int GpuSaturatedEffectThreshold = 24;
 
     public static bool HasEvenDimensions(VideoInfo videoInfo)
-        => videoInfo.Width > 0 && videoInfo.Height > 0 && (videoInfo.Width & 1) == 0 && (videoInfo.Height & 1) == 0;
+        => videoInfo is { Width: > 0, Height: > 0 } && (videoInfo.Width & 1) == 0 && (videoInfo.Height & 1) == 0;
 
     public static Plan CreatePlan(Scene scene, int start, int end, bool supportsBitmapWriter)
     {
         var frameCount = end - start;
         if (frameCount < MinParallelFrames || !HasEvenDimensions(scene.Timeline.VideoInfo))
-            return new(start, end, 1, 1, false, false, [(start, end)], [], 0);
+            return new Plan(start, end, 1, 1, false, [(start, end)], [], 0);
 
         var (hasVideoItems, videoBoundaries, maxConcurrentEffects) = AnalyzeTimeline(scene.Timeline, start, end);
-        if (maxConcurrentEffects >= GpuSaturatedEffectThreshold)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, 0);
-
-        if (hasVideoItems && maxConcurrentEffects < 4)
-            return new(start, end, 1, 1, false, true, [(start, end)], videoBoundaries, 0);
+        if (maxConcurrentEffects >= GpuSaturatedEffectThreshold || (hasVideoItems && maxConcurrentEffects < 4))
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0);
 
         var cpuLimit = Math.Min(4, Math.Min(frameCount, Math.Max(1, Environment.ProcessorCount / 2)));
         if (cpuLimit < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, 0);
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0);
 
         var availableVram = QueryAvailableVramBytes();
         var frameBytes = (ulong)scene.Width * (ulong)scene.Height * 4UL;
@@ -54,11 +50,11 @@ internal static class RenderScheduler
             ? (int)Math.Clamp(availableVram / 2UL / workerReserveBytes, 1UL, (ulong)cpuLimit)
             : 1;
         if (vramWorkers < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, availableVram);
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram);
 
         var gpuRingBudget = availableVram / 5UL;
         var maxGpuWindow = supportsBitmapWriter && frameBytes > 0
-            ? (int)Math.Min((ulong)MaxGpuRingSlots, gpuRingBudget / frameBytes)
+            ? (int)Math.Min(MaxGpuRingSlots, gpuRingBudget / frameBytes)
             : 0;
 
         var workers = vramWorkers;
@@ -102,10 +98,9 @@ internal static class RenderScheduler
 
         var chunks = CreateChunks(start, end, chunkFrames, videoBoundaries);
         workers = Math.Min(workers, chunks.Count);
-        if (workers < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, availableVram);
-
-        return new(start, end, workers, windowSize, useGpuRing, hasVideoItems, chunks, videoBoundaries, availableVram);
+        return workers < 2
+            ? new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram)
+            : new Plan(start, end, workers, windowSize, useGpuRing, chunks, videoBoundaries, availableVram);
     }
 
     public static (int SessionCount, List<(int Start, int End)> Chunks) CreateMultiSessionD3D12Plan(Scene scene, Plan plan)
@@ -131,8 +126,7 @@ internal static class RenderScheduler
 
     public static List<(int Start, int End)> CreateChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
     {
-        if (chunkFrames <= 0)
-            throw new ArgumentOutOfRangeException(nameof(chunkFrames));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkFrames);
 
         var segments = new List<(int Start, int End)>();
         var cursor = start;
@@ -223,14 +217,14 @@ internal static class RenderScheduler
                 effectDeltas[itemEnd] = effectDeltas.GetValueOrDefault(itemEnd) - effectCount;
             }
 
-            if (videoItem is VideoItem)
-            {
-                hasVideo = true;
-                if (itemStart > start && itemStart < end)
-                    boundaries.Add(itemStart);
-                if (itemEnd > start && itemEnd < end)
-                    boundaries.Add(itemEnd);
-            }
+            if (videoItem is not VideoItem)
+                continue;
+
+            hasVideo = true;
+            if (itemStart > start && itemStart < end)
+                boundaries.Add(itemStart);
+            if (itemEnd > start && itemEnd < end)
+                boundaries.Add(itemEnd);
         }
 
         var current = 0;
