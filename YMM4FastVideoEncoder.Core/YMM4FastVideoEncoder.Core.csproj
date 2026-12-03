@@ -39,6 +39,7 @@
     <Reference Include="Vortice.Mathematics" HintPath="$(YMM4_PATH)\Vortice.Mathematics.dll" Private="false" ExcludeAssets="runtime" />
     <Reference Include="SharpGen.Runtime" HintPath="$(YMM4_PATH)\SharpGen.Runtime.dll" Private="false" ExcludeAssets="runtime" />
     <Reference Include="SharpGen.Runtime.COM" HintPath="$(YMM4_PATH)\SharpGen.Runtime.COM.dll" Private="false" ExcludeAssets="runtime" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(YMM4_PATH)\Newtonsoft.Json.dll" Private="false" ExcludeAssets="runtime" />
   </ItemGroup>
 
   <ItemGroup>

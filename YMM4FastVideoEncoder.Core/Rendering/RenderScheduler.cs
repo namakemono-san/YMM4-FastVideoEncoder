@@ -103,11 +103,20 @@ internal static class RenderScheduler
             : new Plan(start, end, workers, windowSize, useGpuRing, chunks, videoBoundaries, availableVram);
     }
 
-    public static (int SessionCount, List<(int Start, int End)> Chunks) CreateMultiSessionD3D12Plan(Scene scene, Plan plan)
+    public static (int SessionCount, List<(int Start, int End)> Chunks) CreateMultiSessionD3D12Plan(Scene scene, Plan plan, bool allowSingleSessionChunking = false)
     {
         var frameCount = plan.End - plan.Start;
+        if (frameCount <= 0)
+            return (1, []);
+
+        var maxGop = Math.Clamp(scene.FPS * 2, 60, 120);
         if (plan.Workers < 2 || frameCount < 120)
+        {
+            if (allowSingleSessionChunking && frameCount >= MinParallelFrames)
+                return (1, CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries));
+
             return (1, [(plan.Start, plan.End)]);
+        }
 
         const ulong bytesPerSession = 160UL * 1024 * 1024;
         var vramSessions = plan.AvailableVramBytes > bytesPerSession * 2
@@ -115,13 +124,54 @@ internal static class RenderScheduler
             : 1;
         var sessionCount = Math.Min(plan.Workers, vramSessions);
         if (sessionCount < 2)
-            return (1, [(plan.Start, plan.End)]);
+        {
+            return allowSingleSessionChunking
+                ? (1, CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries))
+                : (1, [(plan.Start, plan.End)]);
+        }
 
-        var maxGop = Math.Clamp(scene.FPS * 2, 60, 120);
-        var chunkFrames = Math.Clamp(frameCount / (sessionCount * 2), 30, maxGop);
-        var chunks = CreateChunks(plan.Start, plan.End, chunkFrames, plan.VideoBoundaries);
+        var chunkFrames = frameCount >= sessionCount * maxGop
+            ? maxGop
+            : Math.Clamp(frameCount / (sessionCount * 2), 30, maxGop);
+        var chunks = CreateFixedChunks(plan.Start, plan.End, chunkFrames, plan.VideoBoundaries);
         sessionCount = Math.Min(sessionCount, chunks.Count);
-        return sessionCount >= 2 ? (sessionCount, chunks) : (1, [(plan.Start, plan.End)]);
+        if (sessionCount >= 2)
+            return (sessionCount, chunks);
+
+        return allowSingleSessionChunking
+            ? (1, chunks)
+            : (1, [(plan.Start, plan.End)]);
+    }
+
+    public static List<(int Start, int End)> CreateFixedChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkFrames);
+
+        var segments = new List<(int Start, int End)>();
+        var cursor = start;
+        foreach (var boundary in boundaries)
+        {
+            if (boundary <= cursor || boundary >= end)
+                continue;
+
+            segments.Add((cursor, boundary));
+            cursor = boundary;
+        }
+
+        if (cursor < end)
+            segments.Add((cursor, end));
+
+        var chunks = new List<(int Start, int End)>();
+        foreach (var (segStart, segEnd) in segments)
+        {
+            for (var from = segStart; from < segEnd; from += chunkFrames)
+            {
+                var to = Math.Min(segEnd, from + chunkFrames);
+                chunks.Add((from, to));
+            }
+        }
+
+        return chunks;
     }
 
     public static List<(int Start, int End)> CreateChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
