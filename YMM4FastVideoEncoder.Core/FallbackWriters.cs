@@ -7,9 +7,8 @@ namespace YMM4FastVideoEncoder.Core;
 internal static class FallbackWriters
 {
     public static IReadOnlyList<IVideoFileWriterPlugin> Candidates
-        => PluginLoader.VideoFileWriterPlugins
-            .Where(x => x is not FastVideoEncoderPlugin && x.OutputPathMode == VideoFileWriterOutputPath.File)
-            .ToArray();
+        => [.. PluginLoader.VideoFileWriterPlugins
+            .Where(x => x is not FastVideoEncoderPlugin && x.OutputPathMode == VideoFileWriterOutputPath.File)];
 
     public static IVideoFileWriterPlugin Selected
     {

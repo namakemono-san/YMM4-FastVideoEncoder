@@ -51,27 +51,31 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             }
         }
 
+        var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
+        if (!accessorsOk)
+            Log.Default.Write($"[{Name}] Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
+
         SceneLocator.Result? cachedSceneProbe = null;
-        if (canUseD3D12)
+        if (canUseD3D12 && accessorsOk && videoInfo.Hz > 0)
         {
             cachedSceneProbe = SceneLocator.Probe(videoInfo);
             if (cachedSceneProbe.Value.Scene is { } scene)
             {
                 var (start, end) = ResolveEncodeRange(scene);
                 var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
+                var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
                 var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
                 var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
                 var canUseSingleSessionChunkCache = useChunkCache
                     && multiChunks.Count >= 1
                     && end - start >= 30
-                    && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks);
+                    && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks, useCache);
                 if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                 {
                     var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
                     var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo);
                     try
                     {
-                        var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
                         var multiWriter = new ParallelD3D12VideoFileWriter(
                             path,
                             videoInfo,
@@ -98,7 +102,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
         var timing = new ExportTiming(backend.TimingWriterId, videoInfo);
 
-        if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video))
+        if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
 
         if (!RenderScheduler.HasEvenDimensions(videoInfo))
@@ -142,6 +146,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var ext = Path.GetExtension(path);
         return FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
             && RenderScheduler.HasEvenDimensions(videoInfo)
+            && videoInfo.Hz is 0 or 44100 or 48000
             && (string.IsNullOrEmpty(ext) || string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -189,6 +194,6 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var settings = SettingsBase<VideoFileWriterSettings>.Default;
         var start = Math.Max(0, Math.Min(Math.Min(settings.EncodeFrom, settings.EncodeTo), length - 1));
         var end = Math.Min(length, Math.Max(settings.EncodeFrom, settings.EncodeTo));
-        return end > start ? (start, end) : (0, length);
+        return end > start ? (start, end) : (start, start);
     }
 }

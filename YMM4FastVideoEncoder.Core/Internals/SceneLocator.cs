@@ -60,6 +60,12 @@ internal static class SceneLocator
         project.ReplaceFilePath(fullPath);
         project.Migrate(YmmAccessors.GetCharacterLoadMode());
 
+        if (project.Timelines.Count == 0)
+        {
+            reason = "Project contains no timelines";
+            return false;
+        }
+
         var scenes = Task.Run(() => YmmAccessors.PrepareScenesAsync(project)).GetAwaiter().GetResult();
         var index = Math.Clamp(project.SelectedTimelineIndex, 0, project.Timelines.Count - 1);
         var timeline = project.Timelines[index];

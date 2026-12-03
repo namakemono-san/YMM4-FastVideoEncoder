@@ -1,9 +1,13 @@
 using System.Numerics;
+using System.Reflection;
 using Vortice.Direct2D1;
 using Vortice.DXGI;
 using Vortice.Mathematics;
+using YMM4FastVideoEncoder.Core.Internals;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Plugin.Brush;
+using YukkuriMovieMaker.Plugin.Effects;
 using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
 
@@ -35,8 +39,8 @@ internal static class RenderScheduler
         if (frameCount < MinParallelFrames || !HasEvenDimensions(scene.Timeline.VideoInfo))
             return new Plan(start, end, 1, 1, false, [(start, end)], [], 0);
 
-        var (hasVideoItems, videoBoundaries, maxConcurrentEffects) = AnalyzeTimeline(scene.Timeline, start, end);
-        if (maxConcurrentEffects >= GpuSaturatedEffectThreshold || (hasVideoItems && maxConcurrentEffects < 4))
+        var (hasVideoItems, videoBoundaries, maxConcurrentEffects, hasExternalPlugins) = AnalyzeTimeline(scene.Timeline, start, end);
+        if (hasExternalPlugins || maxConcurrentEffects >= GpuSaturatedEffectThreshold || (hasVideoItems && maxConcurrentEffects < 4))
             return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0);
 
         var cpuLimit = Math.Min(4, Math.Min(frameCount, Math.Max(1, Environment.ProcessorCount / 2)));
@@ -109,7 +113,7 @@ internal static class RenderScheduler
         if (frameCount <= 0)
             return (1, []);
 
-        var maxGop = Math.Clamp(scene.FPS * 2, 60, 120);
+        var maxGop = Math.Clamp(scene.FPS * 2, 30, 120);
         if (plan.Workers < 2 || frameCount < 120)
         {
             if (allowSingleSessionChunking && frameCount >= MinParallelFrames)
@@ -244,20 +248,27 @@ internal static class RenderScheduler
         return memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
     }
 
-    private static (bool HasVideoItems, int[] VideoBoundaries, int MaxConcurrentEffects) AnalyzeTimeline(Timeline timeline, int start, int end)
+    private static (bool HasVideoItems, int[] VideoBoundaries, int MaxConcurrentEffects, bool HasExternalPlugins) AnalyzeTimeline(Timeline timeline, int start, int end)
     {
         var hasVideo = false;
+        var hasExternalPlugins = false;
         var boundaries = new SortedSet<int>();
         var effectDeltas = new SortedDictionary<int, int>();
 
         foreach (var item in timeline.Items)
         {
-            if (item.IsHidden || item is not IVideoItem videoItem)
+            if (item.IsHidden || (item.Layer >= 0 && !timeline.LayerSettings.IsVisibles[item.Layer]))
                 continue;
 
-            var itemStart = Math.Max(start, videoItem.Frame);
-            var itemEnd = Math.Min(end, videoItem.Frame + Math.Max(1, videoItem.Length));
+            var itemStart = Math.Max(start, item.Frame);
+            var itemEnd = Math.Min(end, item.Frame + Math.Max(1, item.Length));
             if (itemEnd <= itemStart)
+                continue;
+
+            if (!hasExternalPlugins && HasExternalPluginOnItem(item))
+                hasExternalPlugins = true;
+
+            if (item is not IVideoItem videoItem)
                 continue;
 
             var effectCount = videoItem.VideoEffects.Count(x => x.IsEnabled);
@@ -286,6 +297,94 @@ internal static class RenderScheduler
                 maxConcurrent = current;
         }
 
-        return (hasVideo, boundaries.ToArray(), maxConcurrent);
+        return (hasVideo, [.. boundaries], maxConcurrent, hasExternalPlugins);
+    }
+
+    private static bool HasExternalPluginOnItem(IItem item)
+    {
+        if (!IsBuiltInAssembly(item.GetType().Assembly))
+            return true;
+
+        switch (item)
+        {
+            case ShapeItem shape:
+                if (!IsBuiltInObject(shape.ShapeParameter))
+                    return true;
+                if (shape.ShapeParameter is Animatable shapeAnim && HasExternalBrush(shapeAnim))
+                    return true;
+                break;
+
+            case EffectItem effectItem:
+                if (!IsBuiltInObject(effectItem.ShapeParameter))
+                    return true;
+                if (effectItem.ShapeParameter is Animatable effectShapeAnim && HasExternalBrush(effectShapeAnim))
+                    return true;
+                break;
+
+            case TachieItem tachie:
+                if (!IsBuiltInObject(tachie.TachieItemParameter) || !IsBuiltInObject(GetTachieCharacterParameter(tachie.Character)))
+                    return true;
+                break;
+
+            case TachieFaceItem face:
+                if (!IsBuiltInObject(face.TachieFaceParameter) || HasExternalEffects(face.TachieFaceEffects))
+                    return true;
+                break;
+
+            case VoiceItem voice:
+                if (!IsBuiltInObject(voice.TachieFaceParameter)
+                    || HasExternalEffects(voice.JimakuVideoEffects)
+                    || HasExternalEffects(voice.TachieFaceEffects))
+                    return true;
+                break;
+        }
+
+        return item is IVideoItem videoItem && HasExternalEffects(videoItem.VideoEffects);
+    }
+
+    private static bool HasExternalEffects(IEnumerable<IVideoEffect> effects)
+    {
+        foreach (var effect in effects)
+        {
+            if (!effect.IsEnabled)
+                continue;
+            if (!IsBuiltInAssembly(effect.GetType().Assembly))
+                return true;
+            if (effect is Animatable animatable && HasExternalBrush(animatable))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasExternalBrush(Animatable animatable)
+    {
+        foreach (var child in YmmAccessors.GetAnimatables(animatable))
+        {
+            var isExternal = child switch
+            {
+                Brush brush => !IsBuiltInObject(brush.Parameter),
+                IBrushParameter brushParam => !IsBuiltInObject(brushParam),
+                Animatable nested => HasExternalBrush(nested),
+                _ => false
+            };
+            if (isExternal)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static object? GetTachieCharacterParameter(Character? character) => character?.TachieCharacterParameter;
+
+    private static bool IsBuiltInObject(object? value)
+        => value is null || IsBuiltInAssembly(value.GetType().Assembly);
+
+    private static bool IsBuiltInAssembly(Assembly assembly)
+    {
+        var name = assembly.GetName().Name;
+        return name is not null
+            && (name.Equals("YukkuriMovieMaker", StringComparison.Ordinal)
+                || name.StartsWith("YukkuriMovieMaker.", StringComparison.Ordinal));
     }
 }

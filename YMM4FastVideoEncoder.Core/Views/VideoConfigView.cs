@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using YMM4FastVideoEncoder.Core.Rendering;
 using YMM4FastVideoEncoder.Core.Settings;
 using YukkuriMovieMaker.Plugin.FileWriter;
 using YukkuriMovieMaker.Project;
@@ -68,6 +70,17 @@ internal sealed class VideoConfigView : UserControl
         chunkCacheCheckBox.Unchecked += (_, _) => SetUseChunkDiffCache(false);
 
         var panel = new StackPanel();
+        if (!RenderScheduler.HasEvenDimensions(videoInfo))
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"解像度の幅・高さは偶数のみ対応しています（現在: {videoInfo.Width}x{videoInfo.Height}）。このまま書き出すと標準の逐次出力にフォールバックします。",
+                Foreground = Brushes.IndianRed,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 4)
+            });
+        }
+
         panel.Children.Add(row);
         panel.Children.Add(encoderCheckBox);
         panel.Children.Add(cacheCheckBox);

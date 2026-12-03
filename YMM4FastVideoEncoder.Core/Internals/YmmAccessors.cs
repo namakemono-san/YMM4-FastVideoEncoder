@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Vortice.Direct2D1;
@@ -19,28 +20,38 @@ internal static class YmmAccessors
         IVideoItem Item,
         ISource Source,
         IGraphicsDevicesAndContext Devices,
+        object EffectedItemSource,
         int ParentEffectCount);
 
     private const string MainViewModelTypeName = "YukkuriMovieMaker.ViewModels.MainViewModel";
+    private const string MainModelTypeName = "YukkuriMovieMaker.Project.MainModel";
     private const string MainModelType = "YukkuriMovieMaker.Project.MainModel, YukkuriMovieMaker";
+    private const string CommandLineEncoderTypeName = "YukkuriMovieMaker.CommandLine.CommandLineEncoder";
     private const string CommandLineEncoderType = "YukkuriMovieMaker.CommandLine.CommandLineEncoder, YukkuriMovieMaker";
     private const string CharacterSettingsTypeName = "YukkuriMovieMaker.Settings.CharacterSettings";
     private const string CharacterSettingsType = "YukkuriMovieMaker.Settings.CharacterSettings, YukkuriMovieMaker";
+    private const string TimelineSourceTypeName = "YukkuriMovieMaker.Player.Video.TimelineSource";
+    private const string EffectedItemSourceTypeName = "YukkuriMovieMaker.Player.Video.EffectedItemSource";
     private const string EffectedItemSourceType = "YukkuriMovieMaker.Player.Video.EffectedItemSource, YukkuriMovieMaker";
+    private const string SourceOutputTypeName = "YukkuriMovieMaker.Player.Video.SourceOutput";
     private const string SourceOutputType = "YukkuriMovieMaker.Player.Video.SourceOutput, YukkuriMovieMaker";
+    private const string TachieSourceTypeName = "YukkuriMovieMaker.Player.Video.Items.TachieSource";
     private const string TachieSourceType = "YukkuriMovieMaker.Player.Video.Items.TachieSource, YukkuriMovieMaker";
     private const string SimpleTachieSourceTypeName = "YukkuriMovieMaker.Plugin.Tachie.SimpleTachie.SimpleTachieSource";
     private const string PsdTachieSourceTypeName = "YukkuriMovieMaker.Plugin.Tachie.Psd.PsdTachieSource";
     private const string AnimationTachieSourceTypeName = "YukkuriMovieMaker.Plugin.Tachie.AnimationTachie.AnimationTachieSource";
+    private const string AnimationTachieCharacterParameterTypeName = "YukkuriMovieMaker.Plugin.Tachie.AnimationTachie.AnimationTachieCharacterParameter";
 
+    private static readonly Lazy<(bool Ok, string Reason)> AccessorVerification = new(VerifyAccessorsCore);
     private static readonly ConcurrentDictionary<(Type, string), FieldInfo?> PrivateFieldCache = new();
+    private static readonly ConcurrentDictionary<(Type, string), PropertyInfo?> PublicPropertyCache = new();
 
     private static readonly FieldInfo? TimelineResourcesField =
-        typeof(Scene).Assembly.GetType("YukkuriMovieMaker.Player.Video.TimelineSource")
+        typeof(Scene).Assembly.GetType(TimelineSourceTypeName)
             ?.GetField("timelineResources", BindingFlags.NonPublic | BindingFlags.Instance);
 
     private static readonly PropertyInfo? EffectedItemSourceParentEffectsProperty =
-        typeof(Scene).Assembly.GetType("YukkuriMovieMaker.Player.Video.EffectedItemSource")
+        typeof(Scene).Assembly.GetType(EffectedItemSourceTypeName)
             ?.GetProperty("ParentEffects", BindingFlags.Public | BindingFlags.Instance);
 
     private static readonly string[] AnimationTachieLayerFields =
@@ -48,6 +59,13 @@ internal static class YmmAccessors
         "back3Layer", "back2Layer", "back1Layer", "bodyLayer", "complexionLayer", "hairLayer",
         "mouthLayer", "eyeLayer", "eyebrowLayer", "opacityHair", "etc3Layer", "etc2Layer", "etc1Layer"
     ];
+
+    public static bool TryVerifyAccessors(out string reason)
+    {
+        var result = AccessorVerification.Value;
+        reason = result.Reason;
+        return result.Ok;
+    }
 
     public static bool IsMainViewModel(object? value) => value?.GetType().FullName == MainViewModelTypeName;
 
@@ -73,7 +91,7 @@ internal static class YmmAccessors
     {
         if (TimelineResourcesField is null || EffectedItemSourceParentEffectsProperty is null)
             yield break;
-        if (timelineSource.GetType().FullName != "YukkuriMovieMaker.Player.Video.TimelineSource")
+        if (timelineSource.GetType().FullName != TimelineSourceTypeName)
             yield break;
 
         if (TimelineResourcesField.GetValue(timelineSource) is not IDictionary resources)
@@ -87,13 +105,18 @@ internal static class YmmAccessors
             var source = EffectedItemSourceGetSource(entry.Value);
             var devices = EffectedItemSourceDevices(entry.Value);
             var parentEffects = EffectedItemSourceParentEffectsProperty.GetValue(entry.Value) as ICollection;
-            yield return new TimelineResourceEntry(item, source, devices, parentEffects?.Count ?? 0);
+            yield return new TimelineResourceEntry(item, source, devices, entry.Value, parentEffects?.Count ?? 0);
         }
     }
 
+    public static int GetParentEffectCount(object effectedItemSource)
+        => EffectedItemSourceParentEffectsProperty?.GetValue(effectedItemSource) is ICollection parentEffects
+            ? parentEffects.Count
+            : 0;
+
     public static bool TryReplaceSourceOutputDrawingEffect(ISourceOutput output, IVideoEffectProcessor replacement)
     {
-        if (output.GetType().FullName != "YukkuriMovieMaker.Player.Video.SourceOutput")
+        if (output.GetType().FullName != SourceOutputTypeName)
             return false;
 
         SourceOutputSetDrawingEffect(output, replacement);
@@ -103,7 +126,7 @@ internal static class YmmAccessors
     public static bool TryGetTachieStateHash(ISource source, out long stateHash)
     {
         stateHash = 0;
-        if (source.GetType().FullName != "YukkuriMovieMaker.Player.Video.Items.TachieSource")
+        if (source.GetType().FullName != TachieSourceTypeName)
             return false;
 
         var inner = TachieSourceInner(source);
@@ -133,8 +156,18 @@ internal static class YmmAccessors
                 var hash = new HashCode();
                 hash.Add(2);
                 hash.Add(GetPrivateField(type, inner, "isCleared") as bool? ?? false);
-                var bitmap = GetPrivateField(type, inner, "bitmap") as ID2D1Bitmap;
-                hash.Add(bitmap?.NativePointer ?? nint.Zero);
+                hash.Add(GetPrivateField(type, inner, "filePath") as string);
+                if (GetPrivateField(type, inner, "activeLayers") is IEnumerable<string> activeLayers)
+                {
+                    foreach (var layerName in activeLayers)
+                        hash.Add(layerName);
+                }
+                else
+                {
+                    var bitmap = GetPrivateField(type, inner, "bitmap") as ID2D1Bitmap;
+                    hash.Add(bitmap?.NativePointer ?? nint.Zero);
+                }
+
                 stateHash = hash.ToHashCode();
                 return true;
             }
@@ -169,9 +202,9 @@ internal static class YmmAccessors
         }
     }
 
-    public static bool IsTachieStatic(ISource source)
+    public static bool IsTachieStatic(ISource source, Dictionary<string, bool>? vowelMouthCache = null)
     {
-        if (source.GetType().FullName != "YukkuriMovieMaker.Player.Video.Items.TachieSource")
+        if (source.GetType().FullName != TachieSourceTypeName)
             return false;
 
         var inner = TachieSourceInner(source);
@@ -205,6 +238,9 @@ internal static class YmmAccessors
                 if (eyeParts > 1 || mouthParts > 1)
                     return false;
 
+                if (GetPrivateField(type, inner, "mouthFile") is string mouthFile && HasVowelMouthParts(mouthFile, vowelMouthCache))
+                    return false;
+
                 foreach (var fieldName in AnimationTachieLayerFields)
                 {
                     var layer = GetPrivateField(type, inner, fieldName);
@@ -221,9 +257,91 @@ internal static class YmmAccessors
         }
     }
 
+    public static bool HasAnimationTachieRandomBlink(object? characterParameter)
+    {
+        if (characterParameter is null)
+            return false;
+
+        var type = characterParameter.GetType();
+        if (type.FullName != AnimationTachieCharacterParameterTypeName)
+            return false;
+
+        var start = GetPublicProperty(type, characterParameter, "EyeBlinkStart") as double?;
+        var interval = GetPublicProperty(type, characterParameter, "EyeBlinkInterval") as double?;
+        return start is null or 0.0 || interval is null or 0.0;
+    }
+
+    private static bool HasVowelMouthParts(string mouthFile, Dictionary<string, bool>? cache)
+    {
+        if (string.IsNullOrEmpty(mouthFile))
+            return false;
+        if (cache is not null && cache.TryGetValue(mouthFile, out var cached))
+            return cached;
+
+        var dir = Path.GetDirectoryName(mouthFile);
+        var stem = Path.GetFileNameWithoutExtension(mouthFile);
+        var ext = Path.GetExtension(mouthFile);
+        var hasVowel = !string.IsNullOrEmpty(dir)
+            && !string.IsNullOrEmpty(stem)
+            && !string.IsNullOrEmpty(ext)
+            && File.Exists(Path.Combine(dir, $"{stem}.a{ext}"));
+
+        cache?[mouthFile] = hasVowel;
+        return hasVowel;
+    }
+
+    private static (bool Ok, string Reason) VerifyAccessorsCore()
+    {
+        var ymmAsm = typeof(Scene).Assembly;
+        var mainVm = ymmAsm.GetType(MainViewModelTypeName);
+        if (mainVm?.GetField("model", BindingFlags.NonPublic | BindingFlags.Instance) is null)
+            return (false, $"Missing {MainViewModelTypeName}.model");
+
+        var mainModel = ymmAsm.GetType(MainModelTypeName);
+        if (mainModel?.GetProperty("Timeline", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is null
+            || mainModel.GetProperty("Scenes", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is null)
+            return (false, $"Missing {MainModelTypeName}.Timeline or Scenes");
+
+        var cli = ymmAsm.GetType(CommandLineEncoderTypeName);
+        if (cli?.GetMethod("TryParseArguments", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static) is null
+            || cli.GetMethod("PrepareScenesAsync", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static) is null)
+            return (false, $"Missing {CommandLineEncoderTypeName} methods");
+
+        var charSettings = ymmAsm.GetType(CharacterSettingsTypeName);
+        if (charSettings?.GetProperty("CharacterLoadMode", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is null)
+            return (false, $"Missing {CharacterSettingsTypeName}.CharacterLoadMode");
+
+        if (typeof(Animatable).GetMethod("GetAnimatables", BindingFlags.NonPublic | BindingFlags.Instance) is null)
+            return (false, "Missing Animatable.GetAnimatables");
+
+        if (TimelineResourcesField is null)
+            return (false, $"Missing {TimelineSourceTypeName}.timelineResources");
+
+        var effected = ymmAsm.GetType(EffectedItemSourceTypeName);
+        if (EffectedItemSourceParentEffectsProperty is null
+            || effected?.GetProperty("Source", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is null
+            || effected.GetField("devices", BindingFlags.NonPublic | BindingFlags.Instance) is null)
+            return (false, $"Missing {EffectedItemSourceTypeName} members");
+
+        var sourceOutput = ymmAsm.GetType(SourceOutputTypeName);
+        if (sourceOutput?.GetProperty("DrawingEffect", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.SetMethod is null)
+            return (false, $"Missing {SourceOutputTypeName}.DrawingEffect setter");
+
+        var tachieSource = ymmAsm.GetType(TachieSourceTypeName);
+        return tachieSource?.GetField("source", BindingFlags.NonPublic | BindingFlags.Instance) is null
+            ? (false, $"Missing {TachieSourceTypeName}.source")
+            : (true, string.Empty);
+    }
+
     private static bool IsEmptyCollectionProperty(Type type, object instance, string propertyName)
-        => type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)?.GetValue(instance) is not ICollection collection
+        => GetPublicProperty(type, instance, propertyName) is not ICollection collection
             || collection.Count == 0;
+
+    private static object? GetPublicProperty(Type type, object instance, string name)
+        => PublicPropertyCache.GetOrAdd(
+            (type, name),
+            static key => key.Item1.GetProperty(key.Item2, BindingFlags.Public | BindingFlags.Instance))
+            ?.GetValue(instance);
 
     private static object? GetPrivateField(Type type, object instance, string name)
         => PrivateFieldCache.GetOrAdd(
