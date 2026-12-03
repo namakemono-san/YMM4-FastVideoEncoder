@@ -38,6 +38,16 @@ namespace fve
         D3D12H264Encoder& operator=(const D3D12H264Encoder&) = delete;
 
         HRESULT Initialize(const FveEncoderConfig& config, std::wstring& errorOut);
+        HRESULT InitializePacketMode(
+            const FveEncoderConfig& config,
+            FvePacketCallback callback,
+            void* userData,
+            std::vector<uint8_t>& outSpsPps,
+            uint32_t& outProfileIdc,
+            uint32_t& outLevelIdc,
+            std::wstring& errorOut);
+        HRESULT BeginChunk(uint64_t startFrameIndex, uint32_t idrPicId, std::wstring& errorOut);
+        HRESULT FlushChunk(std::wstring& errorOut);
         HRESULT EncodeD3D11Texture(ID3D11Texture2D* texture, bool reusePreviousInput, std::wstring& errorOut);
         HRESULT EncodeBgraBuffer(const uint8_t* bgraData, uint32_t stride, bool reusePreviousInput, std::wstring& errorOut);
         HRESULT WriteAudioFloat(const float* samples, uint32_t sampleCount, std::wstring& errorOut);
@@ -68,6 +78,12 @@ namespace fve
             std::vector<std::pair<uint64_t, uint64_t>> subregionRanges;
         };
 
+        HRESULT InitializeCore(
+            const FveEncoderConfig& config,
+            std::vector<uint8_t>& outSpsPps,
+            uint32_t& outProfileIdc,
+            uint32_t& outLevelIdc,
+            std::wstring& errorOut);
         HRESULT EnsureD3D11Interop(ID3D11Device* device, std::wstring& errorOut);
         HRESULT SubmitFrame(uint32_t slotIdx, uint32_t nv12Idx, bool runVideoProcess, std::wstring& errorOut);
         HRESULT PumpCompleted(std::wstring& errorOut);
@@ -144,13 +160,17 @@ namespace fve
         std::vector<uint8_t> nalScratch_;
 
         uint64_t totalFrames_ = 0;
+        uint64_t currentFrameIndex_ = 0;
         uint32_t frameInGop_ = 0;
         uint32_t idrPicId_ = 0;
+        bool forceNextIdr_ = true;
         uint32_t prevFrameNum_ = 0;
         uint32_t prevPoc_ = 0;
         uint32_t nextSlot_ = 0;
         int32_t lastValidNv12Slot_ = -1;
 
+        FvePacketCallback packetCallback_ = nullptr;
+        void* packetUserData_ = nullptr;
         MfMuxer muxer_;
     };
 }

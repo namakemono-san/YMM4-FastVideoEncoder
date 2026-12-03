@@ -623,6 +623,58 @@ namespace fve
             errorOut = L"Output path is required";
             return E_INVALIDARG;
         }
+
+        std::vector<uint8_t> spsPps;
+        uint32_t profileIdc = 100;
+        uint32_t levelIdc = 42;
+        HRESULT hr = InitializeCore(config, spsPps, profileIdc, levelIdc, errorOut);
+        if (FAILED(hr))
+            return hr;
+
+        MfMuxerConfig muxConfig{};
+        muxConfig.outputPath = config.outputPath;
+        muxConfig.width = width_;
+        muxConfig.height = height_;
+        muxConfig.fpsNum = fpsNum_;
+        muxConfig.fpsDen = fpsDen_;
+        muxConfig.videoBitrate = rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR ? cbrConfig_.TargetBitRate : vbrConfig_.TargetAvgBitRate;
+        muxConfig.profileIdc = profileIdc;
+        muxConfig.levelIdc = levelIdc;
+        muxConfig.audioSampleRate = config.audioSampleRate;
+        muxConfig.audioChannels = config.audioChannels;
+        muxConfig.audioBitrate = config.audioBitrate;
+        muxConfig.spsPpsAnnexB = std::move(spsPps);
+
+        return muxer_.Initialize(muxConfig, errorOut);
+    }
+
+    HRESULT D3D12H264Encoder::InitializePacketMode(
+        const FveEncoderConfig& config,
+        FvePacketCallback callback,
+        void* userData,
+        std::vector<uint8_t>& outSpsPps,
+        uint32_t& outProfileIdc,
+        uint32_t& outLevelIdc,
+        std::wstring& errorOut)
+    {
+        if (!callback)
+        {
+            errorOut = L"Packet callback is required";
+            return E_INVALIDARG;
+        }
+
+        packetCallback_ = callback;
+        packetUserData_ = userData;
+        return InitializeCore(config, outSpsPps, outProfileIdc, outLevelIdc, errorOut);
+    }
+
+    HRESULT D3D12H264Encoder::InitializeCore(
+        const FveEncoderConfig& config,
+        std::vector<uint8_t>& outSpsPps,
+        uint32_t& outProfileIdc,
+        uint32_t& outLevelIdc,
+        std::wstring& errorOut)
+    {
         if (config.width == 0 || config.height == 0 || (config.width & 1u) != 0 || (config.height & 1u) != 0)
         {
             errorOut = L"Width and height must be positive even numbers";
@@ -931,25 +983,45 @@ namespace fve
         headerParams.log2MaxPicOrderCntLsbMinus4 = h264Gop_.log2_max_pic_order_cnt_lsb_minus4;
         headerParams.maxNumRefFrames = 1;
 
-        MfMuxerConfig muxConfig{};
-        muxConfig.outputPath = config.outputPath;
-        muxConfig.width = width_;
-        muxConfig.height = height_;
-        muxConfig.fpsNum = fpsNum_;
-        muxConfig.fpsDen = fpsDen_;
-        muxConfig.videoBitrate = rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR ? cbrConfig_.TargetBitRate : vbrConfig_.TargetAvgBitRate;
-        muxConfig.profileIdc = headerParams.profileIdc;
-        muxConfig.levelIdc = headerParams.levelIdc;
-        muxConfig.audioSampleRate = config.audioSampleRate;
-        muxConfig.audioChannels = config.audioChannels;
-        muxConfig.audioBitrate = config.audioBitrate;
-        muxConfig.spsPpsAnnexB = BuildH264SpsPpsAnnexB(headerParams);
+        outProfileIdc = headerParams.profileIdc;
+        outLevelIdc = headerParams.levelIdc;
+        outSpsPps = BuildH264SpsPpsAnnexB(headerParams);
+        return S_OK;
+    }
 
-        hr = muxer_.Initialize(muxConfig, errorOut);
+    HRESULT D3D12H264Encoder::BeginChunk(uint64_t startFrameIndex, uint32_t idrPicId, std::wstring& errorOut)
+    {
+        if (finalized_)
+            return E_UNEXPECTED;
+
+        HRESULT hr = FlushChunk(errorOut);
         if (FAILED(hr))
             return hr;
 
+        currentFrameIndex_ = startFrameIndex;
+        frameInGop_ = 0;
+        idrPicId_ = idrPicId & 1u;
+        forceNextIdr_ = true;
+        lastValidNv12Slot_ = -1;
         return S_OK;
+    }
+
+    HRESULT D3D12H264Encoder::FlushChunk(std::wstring& errorOut)
+    {
+        HRESULT firstHr = S_OK;
+        while (!encodeOrder_.empty())
+        {
+            HRESULT hr = FlushNextEncode(errorOut);
+            if (FAILED(hr) && SUCCEEDED(firstHr))
+                firstHr = hr;
+        }
+        while (!copyOrder_.empty())
+        {
+            HRESULT hr = FlushNextCopy(errorOut);
+            if (FAILED(hr) && SUCCEEDED(firstHr))
+                firstHr = hr;
+        }
+        return firstHr;
     }
 
     HRESULT D3D12H264Encoder::EnsureD3D11Interop(ID3D11Device* device, std::wstring& errorOut)
@@ -1334,12 +1406,13 @@ namespace fve
             return hr;
         }
 
-        const bool isIdr = (totalFrames_ == 0) || (frameInGop_ >= h264Gop_.GOPLength);
+        const bool isIdr = forceNextIdr_ || (frameInGop_ >= h264Gop_.GOPLength);
         if (isIdr)
         {
-            frameInGop_ = 0;
-            if (totalFrames_ > 0)
+            if (!forceNextIdr_)
                 idrPicId_ = (idrPicId_ + 1u) & 1u;
+            forceNextIdr_ = false;
+            frameInGop_ = 0;
         }
 
         const uint32_t frameNum = frameInGop_;
@@ -1536,7 +1609,7 @@ namespace fve
         }
 
         nv12LastEncFence_[nv12Idx] = encFenceValue_;
-        slot.frameIndex = totalFrames_;
+        slot.frameIndex = currentFrameIndex_;
         slot.isIdr = isIdr;
         slot.encFenceValue = encFenceValue_;
         slot.pendingEncode = true;
@@ -1545,6 +1618,7 @@ namespace fve
         prevFrameNum_ = frameNum;
         prevPoc_ = poc;
         ++frameInGop_;
+        ++currentFrameIndex_;
         ++totalFrames_;
         return S_OK;
     }
@@ -1675,6 +1749,11 @@ namespace fve
                 if (FAILED(hr))
                     return hr;
             }
+            if (packetCallback_)
+            {
+                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, nullptr, 0);
+                return S_OK;
+            }
             return muxer_.WriteVideoFrame(nullptr, 0, slot.frameIndex, slot.isIdr, errorOut);
         }
 
@@ -1744,14 +1823,30 @@ namespace fve
         if (slot.subregionRanges.size() == 1)
         {
             const auto [offset, size] = slot.subregionRanges[0];
-            hr = muxer_.WriteVideoFrame(base + offset, static_cast<size_t>(size), slot.frameIndex, slot.isIdr, errorOut);
+            if (packetCallback_)
+            {
+                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
+                hr = S_OK;
+            }
+            else
+            {
+                hr = muxer_.WriteVideoFrame(base + offset, static_cast<size_t>(size), slot.frameIndex, slot.isIdr, errorOut);
+            }
         }
         else
         {
             nalScratch_.clear();
             for (const auto& [offset, size] : slot.subregionRanges)
                 nalScratch_.insert(nalScratch_.end(), base + offset, base + offset + size);
-            hr = muxer_.WriteVideoFrame(nalScratch_.data(), nalScratch_.size(), slot.frameIndex, slot.isIdr, errorOut);
+            if (packetCallback_)
+            {
+                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, nalScratch_.data(), static_cast<uint32_t>(nalScratch_.size()));
+                hr = S_OK;
+            }
+            else
+            {
+                hr = muxer_.WriteVideoFrame(nalScratch_.data(), nalScratch_.size(), slot.frameIndex, slot.isIdr, errorOut);
+            }
         }
 
         D3D12_RANGE emptyWrite{ 0, 0 };
@@ -1770,19 +1865,7 @@ namespace fve
             return S_OK;
         finalized_ = true;
 
-        HRESULT firstHr = S_OK;
-        while (!encodeOrder_.empty())
-        {
-            HRESULT hr = FlushNextEncode(errorOut);
-            if (FAILED(hr) && SUCCEEDED(firstHr))
-                firstHr = hr;
-        }
-        while (!copyOrder_.empty())
-        {
-            HRESULT hr = FlushNextCopy(errorOut);
-            if (FAILED(hr) && SUCCEEDED(firstHr))
-                firstHr = hr;
-        }
+        HRESULT firstHr = FlushChunk(errorOut);
 
         if (vpFence_ && vpFenceValue_ > 0)
             WaitFence(vpFence_.Get(), vpEvent_, vpFenceValue_, errorOut);
@@ -1790,6 +1873,9 @@ namespace fve
             WaitFence(encFence_.Get(), encEvent_, encFenceValue_, errorOut);
         if (copyFence_ && copyFenceValue_ > 0)
             WaitFence(copyFence_.Get(), copyEvent_, copyFenceValue_, errorOut);
+
+        if (packetCallback_)
+            return firstHr;
 
         HRESULT muxHr = muxer_.Finalize(errorOut);
         return FAILED(firstHr) ? firstHr : muxHr;

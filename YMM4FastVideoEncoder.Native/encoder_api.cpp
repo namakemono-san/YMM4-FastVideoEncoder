@@ -168,6 +168,198 @@ FVE_API void FveDestroyEncoder(void* handle)
     delete static_cast<fve::D3D12H264Encoder*>(handle);
 }
 
+FVE_API int32_t FveCreateD3D12H264PacketEncoder(
+    const FveEncoderConfig* config,
+    FvePacketCallback callback,
+    void* userData,
+    uint8_t* outSpsPps,
+    uint32_t spsPpsCapacity,
+    uint32_t* outSpsPpsSize,
+    uint32_t* outProfileIdc,
+    uint32_t* outLevelIdc,
+    void** outHandle)
+{
+    ClearLastErrorText();
+    if (!config || !callback || !outHandle)
+    {
+        SetLastErrorText(L"config, callback, or outHandle is null");
+        return static_cast<int32_t>(E_POINTER);
+    }
+
+    *outHandle = nullptr;
+    auto encoder = std::make_unique<fve::D3D12H264Encoder>();
+    std::vector<uint8_t> spsPps;
+    uint32_t profileIdc = 100;
+    uint32_t levelIdc = 42;
+    std::wstring error;
+    const HRESULT hr = encoder->InitializePacketMode(*config, callback, userData, spsPps, profileIdc, levelIdc, error);
+    if (FAILED(hr))
+    {
+        SetLastErrorText(error);
+        return static_cast<int32_t>(hr);
+    }
+
+    if (outSpsPpsSize)
+        *outSpsPpsSize = static_cast<uint32_t>(spsPps.size());
+    if (outProfileIdc)
+        *outProfileIdc = profileIdc;
+    if (outLevelIdc)
+        *outLevelIdc = levelIdc;
+    if (outSpsPps && spsPpsCapacity > 0 && !spsPps.empty())
+    {
+        const size_t copyBytes = std::min<size_t>(spsPps.size(), spsPpsCapacity);
+        std::memcpy(outSpsPps, spsPps.data(), copyBytes);
+    }
+
+    *outHandle = encoder.release();
+    return static_cast<int32_t>(S_OK);
+}
+
+FVE_API int32_t FveBeginChunk(
+    void* handle,
+    uint64_t startFrameIndex,
+    uint32_t idrPicId)
+{
+    ClearLastErrorText();
+    if (!handle)
+    {
+        SetLastErrorText(L"encoder handle is null");
+        return static_cast<int32_t>(E_INVALIDARG);
+    }
+
+    auto* encoder = static_cast<fve::D3D12H264Encoder*>(handle);
+    std::wstring error;
+    const HRESULT hr = encoder->BeginChunk(startFrameIndex, idrPicId, error);
+    if (FAILED(hr))
+        SetLastErrorText(error);
+    return static_cast<int32_t>(hr);
+}
+
+FVE_API int32_t FveFlushChunk(void* handle)
+{
+    ClearLastErrorText();
+    if (!handle)
+    {
+        SetLastErrorText(L"encoder handle is null");
+        return static_cast<int32_t>(E_INVALIDARG);
+    }
+
+    auto* encoder = static_cast<fve::D3D12H264Encoder*>(handle);
+    std::wstring error;
+    const HRESULT hr = encoder->FlushChunk(error);
+    if (FAILED(hr))
+        SetLastErrorText(error);
+    return static_cast<int32_t>(hr);
+}
+
+FVE_API int32_t FveCreateMp4Muxer(
+    const FveEncoderConfig* config,
+    const uint8_t* spsPps,
+    uint32_t spsPpsSize,
+    uint32_t profileIdc,
+    uint32_t levelIdc,
+    void** outMuxer)
+{
+    ClearLastErrorText();
+    if (!config || !config->outputPath || !outMuxer)
+    {
+        SetLastErrorText(L"config, outputPath, or outMuxer is null");
+        return static_cast<int32_t>(E_POINTER);
+    }
+
+    *outMuxer = nullptr;
+    auto muxer = std::make_unique<fve::MfMuxer>();
+    fve::MfMuxerConfig muxConfig{};
+    muxConfig.outputPath = config->outputPath;
+    muxConfig.width = config->width;
+    muxConfig.height = config->height;
+    muxConfig.fpsNum = config->fpsNum > 0 ? config->fpsNum : 60u;
+    muxConfig.fpsDen = config->fpsDen > 0 ? config->fpsDen : 1u;
+    muxConfig.videoBitrate = config->targetBitrate > 0 ? config->targetBitrate : 12000000ull;
+    muxConfig.profileIdc = profileIdc;
+    muxConfig.levelIdc = levelIdc;
+    muxConfig.audioSampleRate = config->audioSampleRate;
+    muxConfig.audioChannels = config->audioChannels;
+    muxConfig.audioBitrate = config->audioBitrate;
+    if (spsPps && spsPpsSize > 0)
+        muxConfig.spsPpsAnnexB.assign(spsPps, spsPps + spsPpsSize);
+
+    std::wstring error;
+    const HRESULT hr = muxer->Initialize(muxConfig, error);
+    if (FAILED(hr))
+    {
+        SetLastErrorText(error);
+        return static_cast<int32_t>(hr);
+    }
+
+    *outMuxer = muxer.release();
+    return static_cast<int32_t>(S_OK);
+}
+
+FVE_API int32_t FveMuxerWriteVideoPacket(
+    void* muxer,
+    const uint8_t* data,
+    uint32_t size,
+    uint64_t frameIndex,
+    int32_t isIdr)
+{
+    ClearLastErrorText();
+    if (!muxer)
+    {
+        SetLastErrorText(L"muxer handle is null");
+        return static_cast<int32_t>(E_INVALIDARG);
+    }
+
+    auto* instance = static_cast<fve::MfMuxer*>(muxer);
+    std::wstring error;
+    const HRESULT hr = instance->WriteVideoFrame(data, size, frameIndex, isIdr != 0, error);
+    if (FAILED(hr))
+        SetLastErrorText(error);
+    return static_cast<int32_t>(hr);
+}
+
+FVE_API int32_t FveMuxerWriteAudioFloat(
+    void* muxer,
+    const float* samples,
+    uint32_t sampleCount)
+{
+    ClearLastErrorText();
+    if (!muxer)
+    {
+        SetLastErrorText(L"muxer handle is null");
+        return static_cast<int32_t>(E_INVALIDARG);
+    }
+
+    auto* instance = static_cast<fve::MfMuxer*>(muxer);
+    std::wstring error;
+    const HRESULT hr = instance->WriteAudioFloat(samples, sampleCount, error);
+    if (FAILED(hr))
+        SetLastErrorText(error);
+    return static_cast<int32_t>(hr);
+}
+
+FVE_API int32_t FveMuxerFinalize(void* muxer)
+{
+    ClearLastErrorText();
+    if (!muxer)
+    {
+        SetLastErrorText(L"muxer handle is null");
+        return static_cast<int32_t>(E_INVALIDARG);
+    }
+
+    auto* instance = static_cast<fve::MfMuxer*>(muxer);
+    std::wstring error;
+    const HRESULT hr = instance->Finalize(error);
+    if (FAILED(hr))
+        SetLastErrorText(error);
+    return static_cast<int32_t>(hr);
+}
+
+FVE_API void FveDestroyMp4Muxer(void* muxer)
+{
+    delete static_cast<fve::MfMuxer*>(muxer);
+}
+
 FVE_API uint32_t FveGetLastErrorMessage(wchar_t* buffer, uint32_t bufferChars)
 {
     if (!buffer || bufferChars == 0)

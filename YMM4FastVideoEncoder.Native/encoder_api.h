@@ -69,6 +69,55 @@ FVE_API int32_t FveFinalizeEncoder(void* handle);
 
 FVE_API void FveDestroyEncoder(void* handle);
 
+typedef void(__cdecl* FvePacketCallback)(
+    void* userData,
+    uint64_t frameIndex,
+    int32_t isIdr,
+    const uint8_t* data,
+    uint32_t size);
+
+FVE_API int32_t FveCreateD3D12H264PacketEncoder(
+    const FveEncoderConfig* config,
+    FvePacketCallback callback,
+    void* userData,
+    uint8_t* outSpsPps,
+    uint32_t spsPpsCapacity,
+    uint32_t* outSpsPpsSize,
+    uint32_t* outProfileIdc,
+    uint32_t* outLevelIdc,
+    void** outHandle);
+
+FVE_API int32_t FveBeginChunk(
+    void* handle,
+    uint64_t startFrameIndex,
+    uint32_t idrPicId);
+
+FVE_API int32_t FveFlushChunk(void* handle);
+
+FVE_API int32_t FveCreateMp4Muxer(
+    const FveEncoderConfig* config,
+    const uint8_t* spsPps,
+    uint32_t spsPpsSize,
+    uint32_t profileIdc,
+    uint32_t levelIdc,
+    void** outMuxer);
+
+FVE_API int32_t FveMuxerWriteVideoPacket(
+    void* muxer,
+    const uint8_t* data,
+    uint32_t size,
+    uint64_t frameIndex,
+    int32_t isIdr);
+
+FVE_API int32_t FveMuxerWriteAudioFloat(
+    void* muxer,
+    const float* samples,
+    uint32_t sampleCount);
+
+FVE_API int32_t FveMuxerFinalize(void* muxer);
+
+FVE_API void FveDestroyMp4Muxer(void* muxer);
+
 FVE_API uint32_t FveGetLastErrorMessage(wchar_t* buffer, uint32_t bufferChars);
 
 FVE_API uint32_t FveBuildH264Headers(
