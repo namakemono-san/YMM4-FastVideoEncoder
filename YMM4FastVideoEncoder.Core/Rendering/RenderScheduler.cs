@@ -123,8 +123,9 @@ internal static class RenderScheduler
         }
 
         const ulong bytesPerSession = 160UL * 1024 * 1024;
+        var maxSessions = frameCount >= 1200 ? 4UL : 2UL;
         var vramSessions = plan.AvailableVramBytes > bytesPerSession * 2
-            ? (int)Math.Clamp(plan.AvailableVramBytes / 3UL / bytesPerSession, 1UL, 2UL)
+            ? (int)Math.Clamp(plan.AvailableVramBytes / 3UL / bytesPerSession, 1UL, maxSessions)
             : 1;
         var sessionCount = Math.Min(plan.Workers, vramSessions);
         if (sessionCount < 2)
@@ -176,6 +177,59 @@ internal static class RenderScheduler
         }
 
         return chunks;
+    }
+
+    public static List<(int StartChunk, int EndChunk)> CreateChunkBatches(
+        IReadOnlyList<(int Start, int End)> chunks,
+        IReadOnlyList<int> videoBoundaries,
+        int workerCount)
+    {
+        if (chunks.Count == 0)
+            return [];
+
+        if (workerCount <= 1 || chunks.Count <= workerCount)
+        {
+            var single = new List<(int StartChunk, int EndChunk)>(chunks.Count);
+            for (var i = 0; i < chunks.Count; i++)
+                single.Add((i, i + 1));
+            return single;
+        }
+
+        var boundarySet = videoBoundaries.Count > 0 ? new HashSet<int>(videoBoundaries) : null;
+        var maxBatchChunks = Math.Clamp(chunks.Count / Math.Max(2, workerCount * 2), 4, 12);
+        var batches = new List<(int StartChunk, int EndChunk)>();
+        var segStart = 0;
+        for (var i = 1; i <= chunks.Count; i++)
+        {
+            var isSegmentEnd = i == chunks.Count
+                || chunks[i].Start != chunks[i - 1].End
+                || (boundarySet is not null && boundarySet.Contains(chunks[i].Start));
+            if (!isSegmentEnd)
+                continue;
+
+            var segLen = i - segStart;
+            if (segLen <= maxBatchChunks)
+            {
+                batches.Add((segStart, i));
+            }
+            else
+            {
+                var subCount = (segLen + maxBatchChunks - 1) / maxBatchChunks;
+                var baseSize = segLen / subCount;
+                var rem = segLen % subCount;
+                var cursor = segStart;
+                for (var s = 0; s < subCount; s++)
+                {
+                    var len = baseSize + (s < rem ? 1 : 0);
+                    batches.Add((cursor, cursor + len));
+                    cursor += len;
+                }
+            }
+
+            segStart = i;
+        }
+
+        return batches;
     }
 
     public static List<(int Start, int End)> CreateChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)

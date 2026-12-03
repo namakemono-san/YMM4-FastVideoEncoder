@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Threading.Channels;
 using Vortice.Direct2D1;
 using Vortice.Direct3D11;
 using YMM4FastVideoEncoder.Core.Encoding;
+using YMM4FastVideoEncoder.Core.Telemetry;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Plugin.FileWriter;
@@ -12,7 +14,7 @@ namespace YMM4FastVideoEncoder.Core.Rendering;
 
 internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 {
-    private const long MaxPendingPacketBytes = 128L * 1024 * 1024;
+    private const long MaxPendingPacketBytes = 256L * 1024 * 1024;
     private const int MaxPendingAudioChunks = 4096;
 
     private readonly Scene _scene;
@@ -20,10 +22,13 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly int _startFrame;
     private readonly int _totalFrames;
     private readonly IReadOnlyList<(int Start, int End)> _chunks;
+    private readonly List<(int StartChunk, int EndChunk)> _chunkBatches;
     private readonly ExportTiming _timing;
     private readonly bool _useItemRenderCache;
     private readonly ChunkCacheStore? _chunkCacheStore;
     private readonly ChunkCacheStore.Context? _chunkCacheContext;
+    private readonly Channel<(string Key, List<EncodedVideoPacket> Packets)>? _cacheSaveChannel;
+    private readonly Task? _cacheSaveTask;
     private readonly byte[] _spsPps;
     private readonly StaticFrameDetector _staticFrameDetector;
     private readonly int _width;
@@ -39,7 +44,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task[] _workerTasks;
     private readonly Task _muxTask;
-    private int _nextChunkIndex = -1;
+    private int _nextBatchIndex = -1;
     private int _nextOutputFrame;
     private int _audioFramesReceived;
     private uint _muxedIdrCount;
@@ -74,6 +79,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         int endFrame,
         int sessionCount,
         IReadOnlyList<(int Start, int End)> chunks,
+        IReadOnlyList<int> videoBoundaries,
         ExportTiming timing,
         bool useItemRenderCache,
         bool useChunkDiffCache = false,
@@ -84,6 +90,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         _startFrame = startFrame;
         _totalFrames = endFrame - startFrame;
         _chunks = chunks;
+        _chunkBatches = RenderScheduler.CreateChunkBatches(chunks, videoBoundaries, sessionCount);
         _timing = timing;
         _useItemRenderCache = useItemRenderCache;
         _staticFrameDetector = new StaticFrameDetector(scene);
@@ -129,6 +136,9 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                     firstSession.ProfileIdc,
                     firstSession.LevelIdc,
                     useItemRenderCache);
+                _cacheSaveChannel = Channel.CreateBounded<(string, List<EncodedVideoPacket>)>(
+                    new BoundedChannelOptions(32) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+                _cacheSaveTask = Task.Run(RunCacheSaveLoop);
             }
 
             createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, _spsPps, firstSession.ProfileIdc, firstSession.LevelIdc);
@@ -145,6 +155,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         }
         catch
         {
+            _cacheSaveChannel?.Writer.TryComplete();
             DisposeSessions();
             createdMuxer?.Dispose();
             _cancellation.Dispose();
@@ -260,17 +271,29 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         finally
         {
             StopWorkers();
+            CompleteCacheSaveLoop();
             FlushAndDisposeFallback();
             DisposeSessions();
             _muxer.Dispose();
             _cancellation.Dispose();
             _chunkCacheStore?.PruneIfNeeded();
+            var hits = Volatile.Read(ref _totalCacheHits);
+            var bakes = Volatile.Read(ref _totalCacheBakes);
             var skipped = Volatile.Read(ref _totalSkippedFrames);
             var chunkHits = Volatile.Read(ref _chunkCacheHits);
             var chunkMisses = Volatile.Read(ref _chunkCacheMisses);
             if (_useItemRenderCache || skipped > 0 || chunkHits > 0 || chunkMisses > 0)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped} chunk_hits={chunkHits} chunk_misses={chunkMisses}");
-            _timing.WriteLog(status);
+                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={hits} bakes={bakes} skipped={skipped} chunk_hits={chunkHits} chunk_misses={chunkMisses}");
+            _timing.WriteLog(
+                status,
+                _totalFrames,
+                _useItemRenderCache,
+                _chunkCacheStore is not null,
+                hits,
+                bakes,
+                skipped,
+                chunkHits,
+                chunkMisses);
         }
     }
 
@@ -340,7 +363,10 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                                 _pendingPackets.Clear();
                                 _pendingPacketBytes = 0;
                                 if (_workerError is not null)
+                                {
                                     Log.Default.Write($"[YMM4 Fast Video Encoder] Multi-session encoding failed, falling back to sequential encoding from frame {_startFrame + _nextOutputFrame}.", _workerError);
+                                    SentryReporter.ReportException("d3d12_worker", _workerError, _videoInfo, _timing.GpuName);
+                                }
                             }
 
                             needSequential = true;
@@ -381,6 +407,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         }
         catch (Exception ex)
         {
+            SentryReporter.ReportException("d3d12_mux", ex, _videoInfo, _timing.GpuName);
             lock (_sync)
             {
                 _muxError = ex;
@@ -465,102 +492,109 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 
             while (!_cancellation.IsCancellationRequested)
             {
-                var chunkIndex = Interlocked.Increment(ref _nextChunkIndex);
-                if (chunkIndex >= _chunks.Count)
+                var batchIndex = Interlocked.Increment(ref _nextBatchIndex);
+                if (batchIndex >= _chunkBatches.Count)
                     break;
 
-                var (from, to) = _chunks[chunkIndex];
-                var relativeStart = from - _startFrame;
-                var expectedCount = to - from;
-                var idrPicId = (uint)(chunkIndex & 1);
-
-                lock (_sync)
+                var (batchStart, batchEnd) = _chunkBatches[batchIndex];
+                for (var chunkIndex = batchStart; chunkIndex < batchEnd; chunkIndex++)
                 {
-                    while (_pendingPacketBytes >= MaxPendingPacketBytes
-                        && relativeStart > _nextOutputFrame
-                        && _muxError is null
-                        && !_cancellation.IsCancellationRequested)
-                    {
-                        Monitor.Wait(_sync);
-                    }
-
-                    if (_cancellation.IsCancellationRequested || _muxError is not null)
+                    if (_cancellation.IsCancellationRequested)
                         return;
-                }
 
-                string? cacheKey = null;
-                if (_chunkCacheStore is not null && _chunkCacheContext is not null
-                    && _chunkCacheContext.TryComputeChunkKey(from, to, idrPicId, out var computedKey))
-                {
-                    cacheKey = computedKey;
-                    if (_chunkCacheStore.TryLoadChunk(cacheKey, expectedCount, _spsPps, (ulong)relativeStart, out var cachedPackets))
+                    var (from, to) = _chunks[chunkIndex];
+                    var relativeStart = from - _startFrame;
+                    var expectedCount = to - from;
+                    var idrPicId = (uint)(chunkIndex & 1);
+
+                    lock (_sync)
                     {
-                        foreach (var packet in cachedPackets)
-                            OnWorkerPacket(packet);
-                        localChunkHits++;
-                        continue;
-                    }
+                        while (_pendingPacketBytes >= MaxPendingPacketBytes
+                            && relativeStart > _nextOutputFrame
+                            && _muxError is null
+                            && !_cancellation.IsCancellationRequested)
+                        {
+                            Monitor.Wait(_sync);
+                        }
 
-                    localChunkMisses++;
-                }
-
-                if (ownedSource is null)
-                {
-                    devices = new GraphicsDevices();
-                    context = devices.CreateContext();
-                    if (!_scene.TryCreateVideoSource(context, out ownedSource))
-                        throw new InvalidOperationException("Failed to create timeline source for rendering.");
-
-                    cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
-                    target = context.DeviceContext.CreateNotInitializedBitmap(_width, _height, BitmapOptions.Target | BitmapOptions.CannotDraw);
-                    targetSurface = target.Surface;
-                    targetTexture = targetSurface.QueryInterface<ID3D11Texture2D>();
-                }
-
-                var capture = cacheKey is not null ? new List<EncodedVideoPacket>(expectedCount) : null;
-                _workerCaptureBuffers[workerIndex] = capture;
-                try
-                {
-                    session.BeginChunk((ulong)relativeStart, idrPicId);
-                    var deviceContext = context!.DeviceContext;
-                    for (var frame = from; frame < to; frame++)
-                    {
-                        if (_cancellation.IsCancellationRequested)
+                        if (_cancellation.IsCancellationRequested || _muxError is not null)
                             return;
-
-                        var isDuplicate = frame > from && _staticFrameDetector.CanSkipFrame(frame, ownedSource);
-                        if (!isDuplicate)
-                        {
-                            var renderStart = Stopwatch.GetTimestamp();
-                            ownedSource.Update(timelineVideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-                            cache?.Attach(ownedSource);
-                            RenderScheduler.Draw(deviceContext, target!, ownedSource, _origin);
-                            localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
-
-                            var encodeStart = Stopwatch.GetTimestamp();
-                            session.EncodeGpuTexture(targetTexture!, false);
-                            localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
-                        }
-                        else
-                        {
-                            localSkippedFrames++;
-                            var encodeStart = Stopwatch.GetTimestamp();
-                            session.EncodeDuplicateFrame();
-                            localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
-                        }
                     }
 
-                    var flushStart = Stopwatch.GetTimestamp();
-                    session.FlushChunk();
-                    localTransferTicks += Stopwatch.GetTimestamp() - flushStart;
-                }
-                finally
-                {
-                    _workerCaptureBuffers[workerIndex] = null;
-                }
+                    string? cacheKey = null;
+                    if (_chunkCacheStore is not null && _chunkCacheContext is not null
+                        && _chunkCacheContext.TryComputeChunkKey(from, to, idrPicId, out var computedKey))
+                    {
+                        cacheKey = computedKey;
+                        if (_chunkCacheStore.TryLoadChunk(cacheKey, expectedCount, _spsPps, (ulong)relativeStart, out var cachedPackets))
+                        {
+                            foreach (var packet in cachedPackets)
+                                OnWorkerPacket(packet);
+                            localChunkHits++;
+                            continue;
+                        }
 
-                if (cacheKey is not null && capture is not null && capture.Count == expectedCount)
-                    _chunkCacheStore!.SaveChunk(cacheKey, _spsPps, capture);
+                        localChunkMisses++;
+                    }
+
+                    if (ownedSource is null)
+                    {
+                        devices = new GraphicsDevices();
+                        context = devices.CreateContext();
+                        if (!_scene.TryCreateVideoSource(context, out ownedSource))
+                            throw new InvalidOperationException("Failed to create timeline source for rendering.");
+
+                        cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
+                        target = context.DeviceContext.CreateNotInitializedBitmap(_width, _height, BitmapOptions.Target | BitmapOptions.CannotDraw);
+                        targetSurface = target.Surface;
+                        targetTexture = targetSurface.QueryInterface<ID3D11Texture2D>();
+                    }
+
+                    var capture = cacheKey is not null ? new List<EncodedVideoPacket>(expectedCount) : null;
+                    _workerCaptureBuffers[workerIndex] = capture;
+                    try
+                    {
+                        session.BeginChunk((ulong)relativeStart, idrPicId);
+                        var deviceContext = context!.DeviceContext;
+                        for (var frame = from; frame < to; frame++)
+                        {
+                            if (_cancellation.IsCancellationRequested)
+                                return;
+
+                            var isDuplicate = frame > from && _staticFrameDetector.CanSkipFrame(frame, ownedSource);
+                            if (!isDuplicate)
+                            {
+                                var renderStart = Stopwatch.GetTimestamp();
+                                ownedSource.Update(timelineVideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
+                                cache?.Attach(ownedSource);
+                                RenderScheduler.Draw(deviceContext, target!, ownedSource, _origin);
+                                localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
+
+                                var encodeStart = Stopwatch.GetTimestamp();
+                                session.EncodeGpuTexture(targetTexture!, false);
+                                localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
+                            }
+                            else
+                            {
+                                localSkippedFrames++;
+                                var encodeStart = Stopwatch.GetTimestamp();
+                                session.EncodeDuplicateFrame();
+                                localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
+                            }
+                        }
+
+                        var flushStart = Stopwatch.GetTimestamp();
+                        session.FlushChunk();
+                        localTransferTicks += Stopwatch.GetTimestamp() - flushStart;
+                    }
+                    finally
+                    {
+                        _workerCaptureBuffers[workerIndex] = null;
+                    }
+
+                    if (cacheKey is not null && capture is not null && capture.Count == expectedCount)
+                        _cacheSaveChannel?.Writer.TryWrite((cacheKey, capture));
+                }
             }
 
             if (localRenderTicks > 0)
@@ -657,6 +691,31 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         _fallbackContext = null;
         _fallbackDevices?.Dispose();
         _fallbackDevices = null;
+    }
+
+    private async Task RunCacheSaveLoop()
+    {
+        if (_cacheSaveChannel is null || _chunkCacheStore is null)
+            return;
+
+        await foreach (var (key, packets) in _cacheSaveChannel.Reader.ReadAllAsync())
+            _chunkCacheStore.SaveChunk(key, _spsPps, packets);
+    }
+
+    private void CompleteCacheSaveLoop()
+    {
+        if (_cacheSaveChannel is null || _cacheSaveTask is null)
+            return;
+
+        _cacheSaveChannel.Writer.TryComplete();
+        try
+        {
+            _cacheSaveTask.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Default.Write($"[YMM4 Fast Video Encoder] Background chunk cache save failed: {ex.Message}");
+        }
     }
 
     private void DisposeSessions()

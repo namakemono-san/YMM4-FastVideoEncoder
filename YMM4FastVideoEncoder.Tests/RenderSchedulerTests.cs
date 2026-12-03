@@ -35,4 +35,20 @@ public class RenderSchedulerTests
         Assert.Equal([(0, 120), (120, 240), (240, 300)], shorter);
         Assert.Equal([(0, 120), (120, 240), (240, 350)], longer);
     }
+
+    [Fact]
+    public void CreateChunkBatches_KeepsVideoSegmentsContiguousAndSplitsLongSegments()
+    {
+        var chunks = RenderScheduler.CreateFixedChunks(0, 12000, 120, [720, 1800]);
+        var batches = RenderScheduler.CreateChunkBatches(chunks, [720, 1800], 4);
+
+        Assert.Equal(0, batches[0].StartChunk);
+        Assert.Equal(chunks.Count, batches[^1].EndChunk);
+        for (var i = 1; i < batches.Count; i++)
+            Assert.Equal(batches[i - 1].EndChunk, batches[i].StartChunk);
+
+        Assert.Equal((0, 6), batches[0]);
+        Assert.Equal((6, 15), batches[1]);
+        Assert.True(batches.Count > 8);
+    }
 }

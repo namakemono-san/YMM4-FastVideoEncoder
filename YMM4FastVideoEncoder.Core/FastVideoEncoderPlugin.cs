@@ -4,6 +4,7 @@ using YMM4FastVideoEncoder.Core.Encoding;
 using YMM4FastVideoEncoder.Core.Internals;
 using YMM4FastVideoEncoder.Core.Rendering;
 using YMM4FastVideoEncoder.Core.Settings;
+using YMM4FastVideoEncoder.Core.Telemetry;
 using YMM4FastVideoEncoder.Core.Views;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Plugin;
@@ -47,13 +48,17 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             if (!encoderProbe.Supported)
             {
                 Log.Default.Write($"[{Name}] D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
+                SentryReporter.ReportProbeFailure(encoderProbe, videoInfo);
                 canUseD3D12 = false;
             }
         }
 
         var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
         if (!accessorsOk)
+        {
             Log.Default.Write($"[{Name}] Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
+            SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, encoderProbe.AdapterName);
+        }
 
         SceneLocator.Result? cachedSceneProbe = null;
         if (canUseD3D12 && accessorsOk && videoInfo.Hz > 0)
@@ -73,7 +78,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                 {
                     var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
-                    var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo);
+                    var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName);
                     try
                     {
                         var multiWriter = new ParallelD3D12VideoFileWriter(
@@ -84,6 +89,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                             end,
                             sessionCount,
                             multiChunks,
+                            basePlan.VideoBoundaries,
                             multiTiming,
                             useCache,
                             useChunkCache);
@@ -94,13 +100,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                     catch (Exception ex)
                     {
                         Log.Default.Write($"[{Name}] Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
+                        SentryReporter.ReportException("init_multi_d3d12", ex, videoInfo, encoderProbe.AdapterName);
                     }
                 }
             }
         }
 
         var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
-        var timing = new ExportTiming(backend.TimingWriterId, videoInfo);
+        var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
 
         if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
@@ -137,6 +144,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         catch (Exception ex)
         {
             Log.Default.Write($"[{Name}] Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
+            SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
     }
@@ -169,17 +177,19 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             catch (Exception ex)
             {
                 Log.Default.Write($"[{Name}] Failed to initialize built-in D3D12 encoder, falling back to {fallback.Name}.", ex);
+                SentryReporter.ReportException("init_d3d12", ex, videoInfo, probe.AdapterName);
             }
         }
 
         var fallbackBackend = new EncoderBackend.FallbackPlugin(fallback);
-        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo);
+        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo, probe.AdapterName);
         try
         {
             return (fallback.CreateVideoFileWriter(path, videoInfo), fallbackBackend);
         }
-        catch
+        catch (Exception ex)
         {
+            SentryReporter.ReportException("init_fallback", ex, videoInfo, probe.AdapterName);
             fallbackTiming.WriteLog("create_error");
             throw;
         }
