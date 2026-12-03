@@ -73,6 +73,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly RenderScheduler.Plan plan;
     private readonly ExportTiming timing;
     private readonly bool useItemRenderCache;
+    private readonly StaticFrameDetector staticFrameDetector;
     private readonly int width;
     private readonly int height;
     private readonly int pitch;
@@ -81,10 +82,13 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly GraphicsDevices outputDevices;
     private readonly IGraphicsDevicesAndContext outputContext;
     private readonly GpuRingSlot[]? gpuSlots;
+    private readonly ID3D11Texture2D? lastGpuTexture;
+    private readonly ID2D1Bitmap1? lastGpuBitmap;
     private readonly byte[][]? cpuSlots;
     private readonly ID2D1Bitmap1? cpuUploadTarget;
     private readonly ID2D1Bitmap1? cpuReadableBitmap;
     private readonly int[] slotFrames;
+    private readonly bool[] slotDuplicate;
     private readonly object sync = new();
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task[] workerTasks;
@@ -97,8 +101,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private ID2D1Bitmap1? fallbackTarget;
     private ID2D1Bitmap1? fallbackReadable;
     private byte[] fallbackPixels = [];
+    private byte[]? lastCpuPixels;
+    private bool hasLastFrame;
     private long totalCacheHits;
     private long totalCacheBakes;
+    private long totalSkippedFrames;
     private bool disposed;
 
     public VideoFileWriterSupportedStreams SupportedStreams => VideoFileWriterSupportedStreams.Audio;
@@ -112,6 +119,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         this.plan = plan;
         this.timing = timing;
         this.useItemRenderCache = useItemRenderCache;
+        staticFrameDetector = new StaticFrameDetector(scene);
         width = scene.Width;
         height = scene.Height;
         pitch = width * 4;
@@ -120,6 +128,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         nextOutputFrame = plan.Start;
 
         slotFrames = new int[plan.WindowSize];
+        slotDuplicate = new bool[plan.WindowSize];
         Array.Fill(slotFrames, -1);
 
         outputDevices = new GraphicsDevices();
@@ -131,8 +140,34 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 try
                 {
                     gpuSlots = CreateGpuSlots(outputDevices, outputContext, plan.WindowSize, width, height);
-                    if (innerWriter is not IVideoFileWriter3 { IsGpuFrameSupported: true })
+                    if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true })
+                    {
+                        var lastDesc = new Texture2DDescription
+                        {
+                            Width = width,
+                            Height = height,
+                            MipLevels = 1,
+                            ArraySize = 1,
+                            Format = Format.B8G8R8A8_UNorm,
+                            SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Default,
+                            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                            CPUAccessFlags = CpuAccessFlags.None,
+                            MiscFlags = ResourceOptionFlags.None,
+                        };
+                        lastGpuTexture = outputDevices.D3D.Device.CreateTexture2D(lastDesc);
+                        using var lastSurface = lastGpuTexture.QueryInterface<IDXGISurface>();
+                        var lastProps = new BitmapProperties1(
+                            new PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
+                            96f,
+                            96f,
+                            BitmapOptions.Target | BitmapOptions.CannotDraw);
+                        lastGpuBitmap = outputContext.DeviceContext.CreateBitmapFromDxgiSurface(lastSurface, lastProps);
+                    }
+                    else
+                    {
                         cpuReadableBitmap = outputContext.DeviceContext.CreateNotInitializedBitmap(width, height, BitmapOptions.CannotDraw | BitmapOptions.CpuRead);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -143,6 +178,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                             slot?.Dispose();
                     }
                     gpuSlots = null;
+                    lastGpuBitmap?.Dispose();
+                    lastGpuBitmap = null;
+                    lastGpuTexture?.Dispose();
+                    lastGpuTexture = null;
                     cpuReadableBitmap?.Dispose();
                     cpuReadableBitmap = null;
                 }
@@ -224,8 +263,9 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         }
         finally
         {
-            if (useItemRenderCache)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] 項目キャッシュ統計: hits={Volatile.Read(ref totalCacheHits)} bakes={Volatile.Read(ref totalCacheBakes)}");
+            var skipped = Volatile.Read(ref totalSkippedFrames);
+            if (useItemRenderCache || skipped > 0)
+                Log.Default.Write($"[YMM4 Fast Video Encoder] キャッシュ・スキップ統計: hits={Volatile.Read(ref totalCacheHits)} bakes={Volatile.Read(ref totalCacheBakes)} skipped={skipped}");
             timing.WriteLog(status);
         }
     }
@@ -241,6 +281,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         }
 
         var slot = frame % plan.WindowSize;
+        var isDuplicate = false;
         lock (sync)
         {
             while (slotFrames[slot] != frame && workerError is null && !cancellation.IsCancellationRequested)
@@ -252,10 +293,15 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 if (workerError is not null)
                     Log.Default.Write($"[YMM4 Fast Video Encoder] 並列描画に失敗したためフレーム {frame} から逐次描画に切り替えます。", workerError);
             }
+            else
+            {
+                isDuplicate = slotDuplicate[slot];
+            }
         }
 
         if (fallbackSequential)
         {
+            hasLastFrame = false;
             StopWorkers();
             RenderAndWriteSequentialFrame(frame);
             nextOutputFrame = frame + 1;
@@ -264,7 +310,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
         try
         {
-            if (gpuSlots is not null)
+            if (isDuplicate && hasLastFrame)
+            {
+                WriteDuplicateFrameToInner();
+            }
+            else if (gpuSlots is not null)
             {
                 var gpuSlot = gpuSlots[slot];
                 gpuSlot.OutputMutex.AcquireSync(1, int.MaxValue);
@@ -272,9 +322,19 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 {
                     if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true } gpuWriter)
                     {
-                        var encodeStart = Stopwatch.GetTimestamp();
-                        gpuWriter.WriteVideo(gpuSlot.OutputBitmap);
-                        timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
+                        if (lastGpuTexture is not null && lastGpuBitmap is not null)
+                        {
+                            outputDevices.D3D.DeviceContext.CopyResource(lastGpuTexture, gpuSlot.SharedTexture);
+                            var encodeStart = Stopwatch.GetTimestamp();
+                            gpuWriter.WriteVideo(lastGpuBitmap);
+                            timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
+                        }
+                        else
+                        {
+                            var encodeStart = Stopwatch.GetTimestamp();
+                            gpuWriter.WriteVideo(gpuSlot.OutputBitmap);
+                            timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
+                        }
                     }
                     else if (innerWriter is IVideoFileWriter2 bitmapWriter && cpuReadableBitmap is not null)
                     {
@@ -291,10 +351,13 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 {
                     gpuSlot.OutputMutex.ReleaseSync(0);
                 }
+
+                hasLastFrame = true;
             }
             else if (cpuSlots is not null)
             {
                 WriteCpuFrameToInner(cpuSlots[slot]);
+                hasLastFrame = true;
             }
         }
         finally
@@ -302,10 +365,33 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             lock (sync)
             {
                 slotFrames[slot] = -1;
+                slotDuplicate[slot] = false;
                 nextOutputFrame = frame + 1;
                 Monitor.PulseAll(sync);
             }
         }
+    }
+
+    private void WriteDuplicateFrameToInner()
+    {
+        var encodeStart = Stopwatch.GetTimestamp();
+        if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true } gpuWriter)
+        {
+            var bitmap = gpuSlots is not null ? lastGpuBitmap! : cpuUploadTarget!;
+            gpuWriter.WriteVideo(bitmap);
+        }
+        else if (innerWriter is IVideoFileWriter2 bitmapWriter && cpuReadableBitmap is not null)
+        {
+            bitmapWriter.WriteVideo(cpuReadableBitmap);
+        }
+        else if (lastCpuPixels is not null)
+        {
+#pragma warning disable CS0618
+            innerWriter.WriteVideo(lastCpuPixels);
+#pragma warning restore CS0618
+        }
+
+        timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
     }
 
     private void WriteCpuFrameToInner(byte[] pixels)
@@ -335,6 +421,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             return;
         }
 
+        lastCpuPixels = pixels;
         var legacyStart = Stopwatch.GetTimestamp();
 #pragma warning disable CS0618
         innerWriter.WriteVideo(pixels);
@@ -421,6 +508,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 var videoInfo = scene.Timeline.VideoInfo;
                 long localRenderTicks = 0;
                 long localTransferTicks = 0;
+                long localSkippedFrames = 0;
 
                 while (!cancellation.IsCancellationRequested)
                 {
@@ -434,11 +522,19 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                         if (cancellation.IsCancellationRequested)
                             return;
 
-                        var renderStart = Stopwatch.GetTimestamp();
-                        source.Update(videoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-                        cache?.Attach(source);
-                        RenderScheduler.Draw(d2d, target, source, origin);
-                        localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
+                        var isDuplicate = frame > from && staticFrameDetector.CanSkipFrame(frame, source);
+                        if (!isDuplicate)
+                        {
+                            var renderStart = Stopwatch.GetTimestamp();
+                            source.Update(videoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
+                            cache?.Attach(source);
+                            RenderScheduler.Draw(d2d, target, source, origin);
+                            localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
+                        }
+                        else
+                        {
+                            localSkippedFrames++;
+                        }
 
                         var slot = frame % plan.WindowSize;
                         lock (sync)
@@ -450,37 +546,41 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                                 return;
                         }
 
-                        var transferStart = Stopwatch.GetTimestamp();
-                        if (gpuSlots is not null && workerSharedTextures is not null && workerMutexes is not null && targetTexture is not null)
+                        if (!isDuplicate)
                         {
-                            if (workerSharedTextures[slot] is null)
+                            var transferStart = Stopwatch.GetTimestamp();
+                            if (gpuSlots is not null && workerSharedTextures is not null && workerMutexes is not null && targetTexture is not null)
                             {
-                                var sharedTexture = devices.D3D.Device.OpenSharedResource<ID3D11Texture2D>(gpuSlots[slot].SharedHandle);
-                                workerSharedTextures[slot] = sharedTexture;
-                                workerMutexes[slot] = sharedTexture.QueryInterface<IDXGIKeyedMutex>();
+                                if (workerSharedTextures[slot] is null)
+                                {
+                                    var sharedTexture = devices.D3D.Device.OpenSharedResource<ID3D11Texture2D>(gpuSlots[slot].SharedHandle);
+                                    workerSharedTextures[slot] = sharedTexture;
+                                    workerMutexes[slot] = sharedTexture.QueryInterface<IDXGIKeyedMutex>();
+                                }
+
+                                var mutex = workerMutexes[slot]!;
+                                mutex.AcquireSync(0, int.MaxValue);
+                                try
+                                {
+                                    devices.D3D.DeviceContext.CopyResource(workerSharedTextures[slot]!, targetTexture);
+                                }
+                                finally
+                                {
+                                    mutex.ReleaseSync(1);
+                                }
+                            }
+                            else if (cpuSlots is not null && readable is not null)
+                            {
+                                readable.CopyFromBitmap(target).CheckError();
+                                readable.ToBytes(ref cpuSlots[slot]);
                             }
 
-                            var mutex = workerMutexes[slot]!;
-                            mutex.AcquireSync(0, int.MaxValue);
-                            try
-                            {
-                                devices.D3D.DeviceContext.CopyResource(workerSharedTextures[slot]!, targetTexture);
-                            }
-                            finally
-                            {
-                                mutex.ReleaseSync(1);
-                            }
+                            localTransferTicks += Stopwatch.GetTimestamp() - transferStart;
                         }
-                        else if (cpuSlots is not null && readable is not null)
-                        {
-                            readable.CopyFromBitmap(target).CheckError();
-                            readable.ToBytes(ref cpuSlots[slot]);
-                        }
-
-                        localTransferTicks += Stopwatch.GetTimestamp() - transferStart;
 
                         lock (sync)
                         {
+                            slotDuplicate[slot] = isDuplicate;
                             slotFrames[slot] = frame;
                             Monitor.PulseAll(sync);
                         }
@@ -491,6 +591,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                     timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(0, localRenderTicks));
                 if (localTransferTicks > 0)
                     timing.Add(ExportTiming.Stage.Transfer, Stopwatch.GetElapsedTime(0, localTransferTicks));
+                if (localSkippedFrames > 0)
+                    Interlocked.Add(ref totalSkippedFrames, localSkippedFrames);
                 if (cache is not null)
                 {
                     Interlocked.Add(ref totalCacheHits, cache.Hits);
@@ -550,6 +652,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         fallbackSource?.Dispose();
         cpuReadableBitmap?.Dispose();
         cpuUploadTarget?.Dispose();
+        lastGpuBitmap?.Dispose();
+        lastGpuTexture?.Dispose();
         if (gpuSlots is not null)
         {
             foreach (var slot in gpuSlots)
