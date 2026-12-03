@@ -32,6 +32,7 @@ public class YmmAccessorsTests
 
         var tachieSource = (ISource)RuntimeHelpers.GetUninitializedObject(ymm4.GetType("YukkuriMovieMaker.Player.Video.Items.TachieSource", throwOnError: true)!);
         Assert.True(YmmAccessors.TryGetTachieStateHash(tachieSource, out _));
+        Assert.True(YmmAccessors.IsTachieStatic(tachieSource));
 
         var imageItem = new ImageItem();
         Assert.NotEmpty(YmmAccessors.GetAnimatables(imageItem));
