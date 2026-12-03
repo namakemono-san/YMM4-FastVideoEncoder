@@ -50,10 +50,11 @@
       <WarningLevel>Level4</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
-      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;YMM4FVE_NATIVE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>d3d12.lib;d3d11.lib;dxgi.lib;mfplat.lib;mfreadwrite.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -81,7 +82,18 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClInclude Include="encoder_api.h" />
+    <ClInclude Include="h264_headers.h" />
+    <ClInclude Include="mf_muxer.h" />
+    <ClInclude Include="d3d12_h264_encoder.h" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="h264_headers.cpp" />
+    <ClCompile Include="mf_muxer.cpp" />
+    <ClCompile Include="d3d12_h264_encoder.cpp" />
+    <ClCompile Include="encoder_api.cpp" />
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
