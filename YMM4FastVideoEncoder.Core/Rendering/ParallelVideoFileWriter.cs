@@ -5,6 +5,7 @@ using Vortice.Direct2D1;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using YMM4FastVideoEncoder.Core.Encoding;
+using YMM4FastVideoEncoder.Core.Telemetry;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Plugin.FileWriter;
@@ -279,10 +280,19 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         }
         finally
         {
+            var hits = Volatile.Read(ref _totalCacheHits);
+            var bakes = Volatile.Read(ref _totalCacheBakes);
             var skipped = Volatile.Read(ref _totalSkippedFrames);
             if (_useItemRenderCache || skipped > 0)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
-            _timing.WriteLog(status);
+                Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={hits} bakes={bakes} skipped={skipped}");
+            _timing.WriteLog(
+                status,
+                _plan.End - _plan.Start,
+                _useItemRenderCache,
+                false,
+                hits,
+                bakes,
+                skipped);
         }
     }
 
@@ -307,7 +317,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             {
                 _fallbackSequential = true;
                 if (_workerError is not null)
+                {
                     Log.Default.Write($"[YMM4 Fast Video Encoder] Parallel rendering failed, falling back to sequential rendering from frame {frame}.", _workerError);
+                    SentryReporter.ReportException("parallel_worker", _workerError, _scene.Timeline.VideoInfo, _timing.GpuName);
+                }
             }
             else
             {

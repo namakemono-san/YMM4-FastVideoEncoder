@@ -2,6 +2,7 @@ using System.Numerics;
 using Vortice.Direct2D1;
 using Vortice.Mathematics;
 using YMM4FastVideoEncoder.Core.Internals;
+using YMM4FastVideoEncoder.Core.Telemetry;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Player.Video.Effects;
@@ -124,6 +125,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
             _disabled = true;
             DetachAllWrappers();
             Log.Default.Write($"[YMM4 Fast Video Encoder] Disabling item render cache and continuing: {ex.Message}");
+            SentryReporter.ReportException("render_cache", ex);
         }
     }
 

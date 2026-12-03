@@ -38,6 +38,12 @@ public class FastVideoEncoderSettings : SettingsBase<FastVideoEncoderSettings>
         set => Set(ref field, value);
     } = true;
 
+    public bool SendAnonymousTelemetry
+    {
+        get;
+        set => Set(ref field, value);
+    } = true;
+
     public override void Initialize()
     {
     }

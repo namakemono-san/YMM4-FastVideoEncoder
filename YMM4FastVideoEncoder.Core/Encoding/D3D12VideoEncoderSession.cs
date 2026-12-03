@@ -6,7 +6,14 @@ namespace YMM4FastVideoEncoder.Core.Encoding;
 
 internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 {
-    internal readonly record struct ProbeSummary(bool Supported, string AdapterName, string Reason);
+    internal readonly record struct ProbeSummary(
+        bool Supported,
+        string AdapterName,
+        string Reason,
+        int HResult = 0,
+        uint ValidationFlags = 0,
+        uint SupportFlags = 0,
+        uint MaxDpbCapacity = 0);
 
     private nint _handle;
     private bool _finalized;
@@ -44,11 +51,11 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                 out var result);
             var adapterName = result.GetAdapterName();
             if (hr >= 0 && result.Supported != 0)
-                return new ProbeSummary(true, adapterName, string.Empty);
+                return new ProbeSummary(true, adapterName, string.Empty, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity);
 
             var detail = NativeEncoderInterop.GetLastErrorMessage();
             var reason = string.IsNullOrEmpty(detail) ? $"HRESULT=0x{hr:X8}" : detail;
-            return new ProbeSummary(false, adapterName, reason);
+            return new ProbeSummary(false, adapterName, reason, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity);
         }
         catch (Exception ex)
         {

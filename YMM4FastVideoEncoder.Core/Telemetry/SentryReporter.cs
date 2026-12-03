@@ -1,0 +1,545 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using YMM4FastVideoEncoder.Core.Encoding;
+using YMM4FastVideoEncoder.Core.Settings;
+using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Project;
+
+namespace YMM4FastVideoEncoder.Core.Telemetry;
+
+internal static partial class SentryReporter
+{
+    internal readonly record struct ParsedDsn(string EnvelopeUrl, string PublicKey, string RawDsn);
+
+    internal readonly record struct ExportReport(
+        string Writer,
+        string Status,
+        string GpuName,
+        int Width,
+        int Height,
+        int Fps,
+        int Hz,
+        int TotalFrames,
+        bool UseItemRenderCache,
+        bool UseChunkDiffCache,
+        double? RenderMs,
+        double? TransferMs,
+        double? EncodeWaitMs,
+        double? MuxMs,
+        double TotalMs,
+        long CacheHits,
+        long CacheBakes,
+        long SkippedFrames,
+        long ChunkHits,
+        long ChunkMisses);
+
+    private const int MaxErrorEventsPerProcess = 5;
+    private const int MaxSummaryEventsPerProcess = 1;
+    private const int MinSummaryFrames = 300;
+
+    private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private static readonly Lazy<ParsedDsn?> ConfiguredDsn = new(ResolveDsn);
+    private static readonly string PluginVersion = ResolveVersion(typeof(FastVideoEncoderPlugin).Assembly);
+    private static readonly string Ymm4Version = ResolveVersion(typeof(Scene).Assembly);
+    private static readonly string OsBuild = Environment.OSVersion.Version.ToString();
+    private static readonly string CpuCores = Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture);
+
+    private static int _errorEventsSent;
+    private static int _summaryEventsSent;
+    private static string? _latestReportLine;
+    private static Task? _lastSendTask;
+
+    static SentryReporter()
+    {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush(TimeSpan.FromMilliseconds(1500));
+    }
+
+    public static string? LatestReportLine => Volatile.Read(ref _latestReportLine);
+
+    public static void Flush(TimeSpan timeout)
+    {
+        var pending = Volatile.Read(ref _lastSendTask);
+        if (pending is null || pending.IsCompleted)
+            return;
+
+        try
+        {
+            pending.Wait(timeout);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex.Message);
+        }
+    }
+
+    public static void ReportExportSummary(ExportReport report)
+    {
+        var line = FormatReportLine(report);
+        Volatile.Write(ref _latestReportLine, line);
+        Log.Default.Write(line);
+
+        if (!CanSendTelemetry() || report.Status == "writer_cancelled" || report.TotalFrames < MinSummaryFrames)
+            return;
+
+        if (Interlocked.Increment(ref _summaryEventsSent) > MaxSummaryEventsPerProcess)
+            return;
+
+        var dsn = ConfiguredDsn.Value!.Value;
+        var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
+        var tags = CreateBaseTags(report.GpuName, report.Width, report.Height, report.Fps);
+        tags["writer_mode"] = report.Writer;
+        tags["status"] = report.Status;
+        tags["cache_on"] = report.UseItemRenderCache ? "true" : "false";
+        tags["diff_cache_on"] = report.UseChunkDiffCache ? "true" : "false";
+
+        var measurements = new Dictionary<string, Dictionary<string, object>>
+        {
+            ["total_ms"] = CreateMeasurement(Math.Round(report.TotalMs, 3), "millisecond"),
+            ["effective_fps"] = CreateMeasurement(Math.Round(effectiveFps, 2), "none"),
+            ["total_frames"] = CreateMeasurement(report.TotalFrames, "none"),
+            ["skipped_frames"] = CreateMeasurement(report.SkippedFrames, "none"),
+            ["cache_hits"] = CreateMeasurement(report.CacheHits, "none"),
+            ["chunk_hits"] = CreateMeasurement(report.ChunkHits, "none")
+        };
+        if (report.RenderMs is { } renderMs)
+            measurements["render_ms"] = CreateMeasurement(renderMs, "millisecond");
+        if (report.TransferMs is { } transferMs)
+            measurements["transfer_ms"] = CreateMeasurement(transferMs, "millisecond");
+        if (report.EncodeWaitMs is { } encodeWaitMs)
+            measurements["encode_wait_ms"] = CreateMeasurement(encodeWaitMs, "millisecond");
+        if (report.MuxMs is { } muxMs)
+            measurements["mux_ms"] = CreateMeasurement(muxMs, "millisecond");
+
+        var exportContext = new Dictionary<string, object?>
+        {
+            ["width"] = report.Width,
+            ["height"] = report.Height,
+            ["fps"] = report.Fps,
+            ["hz"] = report.Hz,
+            ["total_frames"] = report.TotalFrames,
+            ["cache_on"] = report.UseItemRenderCache,
+            ["diff_cache_on"] = report.UseChunkDiffCache,
+            ["render_ms"] = report.RenderMs,
+            ["transfer_ms"] = report.TransferMs,
+            ["encode_wait_ms"] = report.EncodeWaitMs,
+            ["mux_ms"] = report.MuxMs,
+            ["total_ms"] = Math.Round(report.TotalMs, 3),
+            ["effective_fps"] = Math.Round(effectiveFps, 2),
+            ["cache_hits"] = report.CacheHits,
+            ["cache_bakes"] = report.CacheBakes,
+            ["skipped_frames"] = report.SkippedFrames,
+            ["chunk_hits"] = report.ChunkHits,
+            ["chunk_misses"] = report.ChunkMisses
+        };
+
+        var traceStatus = report.Status.Contains("error", StringComparison.OrdinalIgnoreCase) ? "internal_error" : "ok";
+        EnqueueRawEnvelope(dsn, () => BuildTransactionEnvelope(dsn, $"export.{report.Writer}", report.TotalMs, traceStatus, tags, measurements, exportContext));
+    }
+
+    public static void ReportProbeFailure(D3D12VideoEncoderSession.ProbeSummary probe, VideoInfo videoInfo)
+    {
+        var extra = new Dictionary<string, object?>
+        {
+            ["d3d12_probe"] = new Dictionary<string, object?>
+            {
+                ["hresult"] = $"0x{probe.HResult:X8}",
+                ["validation_flags"] = $"0x{probe.ValidationFlags:X8}",
+                ["support_flags"] = $"0x{probe.SupportFlags:X8}",
+                ["max_dpb_capacity"] = probe.MaxDpbCapacity
+            }
+        };
+        ReportWarning("probe", probe.Reason, videoInfo, probe.AdapterName, extra);
+    }
+
+    public static void ReportWarning(
+        string stage,
+        string reason,
+        VideoInfo? videoInfo = null,
+        string? gpuName = null,
+        Dictionary<string, object?>? contexts = null)
+    {
+        if (!CanSendTelemetry())
+            return;
+
+        if (Interlocked.Increment(ref _errorEventsSent) > MaxErrorEventsPerProcess)
+            return;
+
+        var dsn = ConfiguredDsn.Value!.Value;
+        var tags = CreateBaseTags(gpuName, videoInfo?.Width ?? 0, videoInfo?.Height ?? 0, videoInfo?.FPS ?? 0);
+        tags["stage"] = stage;
+        var message = $"{stage}: {RedactSensitiveText(reason)}";
+        EnqueueEnvelope(dsn, "warning", message, null, tags, contexts ?? []);
+    }
+
+    public static void ReportException(string stage, Exception exception, VideoInfo? videoInfo = null, string? gpuName = null)
+    {
+        if (!CanSendTelemetry())
+            return;
+
+        if (Interlocked.Increment(ref _errorEventsSent) > MaxErrorEventsPerProcess)
+            return;
+
+        var dsn = ConfiguredDsn.Value!.Value;
+        var tags = CreateBaseTags(gpuName, videoInfo?.Width ?? 0, videoInfo?.Height ?? 0, videoInfo?.FPS ?? 0);
+        tags["stage"] = stage;
+        var message = $"{stage}: {exception.GetType().Name}: {RedactSensitiveText(exception.Message)}";
+        EnqueueEnvelope(dsn, "error", message, exception, tags, []);
+    }
+
+    internal static string FormatReportLine(ExportReport report)
+    {
+        var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
+        var gpu = string.IsNullOrWhiteSpace(report.GpuName) ? "unknown" : RedactSensitiveText(report.GpuName).Replace('"', '\'');
+        return FormattableString.Invariant(
+            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1}");
+    }
+
+    internal static bool TryParseDsn(string? rawDsn, out ParsedDsn parsed)
+    {
+        parsed = default;
+        if (string.IsNullOrWhiteSpace(rawDsn))
+            return false;
+
+        if (!Uri.TryCreate(rawDsn.Trim(), UriKind.Absolute, out var uri))
+            return false;
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var userInfo = uri.UserInfo;
+        var colonIndex = userInfo.IndexOf(':');
+        var publicKey = colonIndex >= 0 ? userInfo[..colonIndex] : userInfo;
+        if (string.IsNullOrWhiteSpace(publicKey))
+            return false;
+
+        var trimmedPath = uri.AbsolutePath.Trim('/');
+        if (string.IsNullOrEmpty(trimmedPath))
+            return false;
+
+        var lastSlash = trimmedPath.LastIndexOf('/');
+        var prefix = lastSlash >= 0 ? $"/{trimmedPath[..lastSlash]}" : string.Empty;
+        var projectId = lastSlash >= 0 ? trimmedPath[(lastSlash + 1)..] : trimmedPath;
+        if (string.IsNullOrEmpty(projectId) || !projectId.All(char.IsAsciiDigit))
+            return false;
+
+        var authority = uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+        var envelopeUrl = $"{uri.Scheme}://{authority}{prefix}/api/{projectId}/envelope/";
+        parsed = new ParsedDsn(envelopeUrl, publicKey, rawDsn.Trim());
+        return true;
+    }
+
+    internal static string RedactSensitiveText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        var sanitized = WindowsPathRegex().Replace(text, "[PATH]");
+        sanitized = UncPathRegex().Replace(sanitized, "[PATH]");
+        sanitized = UnixHomePathRegex().Replace(sanitized, "[PATH]");
+        return sanitized;
+    }
+
+    internal static string ClassifyGpuVendor(string? gpuName)
+    {
+        if (string.IsNullOrWhiteSpace(gpuName))
+            return "unknown";
+        if (gpuName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("GeForce", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("Quadro", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("RTX", StringComparison.OrdinalIgnoreCase))
+            return "NVIDIA";
+        if (gpuName.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
+            return "AMD";
+        if (gpuName.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("Arc", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("UHD", StringComparison.OrdinalIgnoreCase)
+            || gpuName.Contains("Iris", StringComparison.OrdinalIgnoreCase))
+            return "Intel";
+        return "other";
+    }
+
+    internal static byte[] BuildEnvelope(
+        ParsedDsn dsn,
+        string level,
+        string message,
+        Exception? exception,
+        Dictionary<string, string> tags,
+        Dictionary<string, object?> contexts)
+    {
+        var eventId = Guid.NewGuid().ToString("N");
+        var sentAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        var payloadObject = new Dictionary<string, object?>
+        {
+            ["event_id"] = eventId,
+            ["timestamp"] = sentAt,
+            ["platform"] = "csharp",
+            ["level"] = level,
+            ["release"] = $"ymm4-fast-video-encoder@{PluginVersion}",
+            ["environment"] = GetEnvironmentName(),
+            ["message"] = new Dictionary<string, object?> { ["formatted"] = RedactSensitiveText(message) },
+            ["tags"] = tags
+        };
+
+        if (contexts.Count > 0)
+            payloadObject["contexts"] = contexts;
+
+        if (exception is not null)
+            payloadObject["exception"] = BuildExceptionPayload(exception);
+
+        var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payloadObject);
+        var envelopeHeader = JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["event_id"] = eventId,
+            ["sent_at"] = sentAt,
+            ["dsn"] = dsn.RawDsn
+        });
+        var itemHeader = FormattableString.Invariant($"{{\"type\":\"event\",\"length\":{payloadBytes.Length}}}");
+
+        using var ms = new MemoryStream(envelopeHeader.Length + itemHeader.Length + payloadBytes.Length + 4);
+        var headerBytes = System.Text.Encoding.UTF8.GetBytes($"{envelopeHeader}\n{itemHeader}\n");
+        ms.Write(headerBytes);
+        ms.Write(payloadBytes);
+        ms.WriteByte((byte)'\n');
+        return ms.ToArray();
+    }
+
+    internal static byte[] BuildTransactionEnvelope(
+        ParsedDsn dsn,
+        string transactionName,
+        double durationMs,
+        string traceStatus,
+        Dictionary<string, string> tags,
+        Dictionary<string, Dictionary<string, object>> measurements,
+        Dictionary<string, object?> exportContext)
+    {
+        var eventId = Guid.NewGuid().ToString("N");
+        var traceId = Guid.NewGuid().ToString("N");
+        var spanId = Guid.NewGuid().ToString("N")[..16];
+        var now = DateTimeOffset.UtcNow;
+        var sentAt = now.ToString("O", CultureInfo.InvariantCulture);
+        var endTimestamp = now.ToUnixTimeMilliseconds() / 1000.0;
+        var startTimestamp = endTimestamp - Math.Max(0.0, durationMs) / 1000.0;
+        var release = $"ymm4-fast-video-encoder@{PluginVersion}";
+        var environment = GetEnvironmentName();
+
+        var payloadObject = new Dictionary<string, object?>
+        {
+            ["event_id"] = eventId,
+            ["type"] = "transaction",
+            ["transaction"] = transactionName,
+            ["platform"] = "csharp",
+            ["release"] = release,
+            ["environment"] = environment,
+            ["start_timestamp"] = startTimestamp,
+            ["timestamp"] = endTimestamp,
+            ["tags"] = tags,
+            ["measurements"] = measurements,
+            ["spans"] = Array.Empty<object>(),
+            ["contexts"] = new Dictionary<string, object?>
+            {
+                ["trace"] = new Dictionary<string, object?>
+                {
+                    ["trace_id"] = traceId,
+                    ["span_id"] = spanId,
+                    ["op"] = "video.export",
+                    ["status"] = traceStatus
+                },
+                ["export"] = exportContext
+            }
+        };
+
+        var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payloadObject);
+        var envelopeHeader = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["event_id"] = eventId,
+            ["sent_at"] = sentAt,
+            ["dsn"] = dsn.RawDsn,
+            ["trace"] = new Dictionary<string, string>
+            {
+                ["trace_id"] = traceId,
+                ["public_key"] = dsn.PublicKey,
+                ["release"] = release,
+                ["environment"] = environment,
+                ["transaction"] = transactionName
+            }
+        });
+        var itemHeader = FormattableString.Invariant($"{{\"type\":\"transaction\",\"length\":{payloadBytes.Length}}}");
+
+        using var ms = new MemoryStream(envelopeHeader.Length + itemHeader.Length + payloadBytes.Length + 4);
+        var headerBytes = System.Text.Encoding.UTF8.GetBytes($"{envelopeHeader}\n{itemHeader}\n");
+        ms.Write(headerBytes);
+        ms.Write(payloadBytes);
+        ms.WriteByte((byte)'\n');
+        return ms.ToArray();
+    }
+
+    private static Dictionary<string, object> CreateMeasurement(object value, string unit)
+        => new() { ["value"] = value, ["unit"] = unit };
+
+    private static Dictionary<string, object?> BuildExceptionPayload(Exception exception)
+    {
+        var values = new List<Dictionary<string, object?>>();
+        var current = exception;
+        var depth = 0;
+        while (current is not null && depth < 4)
+        {
+            var frames = ExtractStackFrames(current);
+            var item = new Dictionary<string, object?>
+            {
+                ["type"] = current.GetType().FullName ?? current.GetType().Name,
+                ["value"] = RedactSensitiveText(current.Message)
+            };
+            if (frames.Count > 0)
+                item["stacktrace"] = new Dictionary<string, object?> { ["frames"] = frames };
+            values.Add(item);
+            current = current.InnerException;
+            depth++;
+        }
+
+        values.Reverse();
+        return new Dictionary<string, object?> { ["values"] = values };
+    }
+
+    private static List<Dictionary<string, object?>> ExtractStackFrames(Exception exception)
+    {
+        var frames = new List<Dictionary<string, object?>>();
+        var trace = new StackTrace(exception, fNeedFileInfo: true);
+        var stackFrames = trace.GetFrames();
+        for (var i = stackFrames.Length - 1; i >= 0; i--)
+        {
+            var sf = stackFrames[i];
+            var method = sf.GetMethod();
+            if (method is null)
+                continue;
+
+            var declaringType = method.DeclaringType?.FullName;
+            var function = declaringType is not null ? $"{declaringType}.{method.Name}" : method.Name;
+            var entry = new Dictionary<string, object?>
+            {
+                ["function"] = function,
+                ["in_app"] = declaringType?.StartsWith("YMM4FastVideoEncoder.", StringComparison.Ordinal) == true
+            };
+            var fileName = sf.GetFileName();
+            if (!string.IsNullOrEmpty(fileName))
+                entry["filename"] = Path.GetFileName(fileName);
+            var lineNumber = sf.GetFileLineNumber();
+            if (lineNumber > 0)
+                entry["lineno"] = lineNumber;
+            frames.Add(entry);
+        }
+
+        return frames;
+    }
+
+    private static Dictionary<string, string> CreateBaseTags(string? gpuName, int width, int height, int fps)
+    {
+        var tags = new Dictionary<string, string>
+        {
+            ["gpu_vendor"] = ClassifyGpuVendor(gpuName),
+            ["os_build"] = OsBuild,
+            ["cpu_cores"] = CpuCores,
+            ["plugin_version"] = PluginVersion,
+            ["ymm4_version"] = Ymm4Version
+        };
+        if (!string.IsNullOrWhiteSpace(gpuName))
+            tags["gpu_name"] = RedactSensitiveText(gpuName);
+        if (width > 0 && height > 0)
+            tags["resolution"] = FormattableString.Invariant($"{width}x{height}");
+        if (fps > 0)
+            tags["fps"] = fps.ToString(CultureInfo.InvariantCulture);
+        return tags;
+    }
+
+    private static void EnqueueEnvelope(
+        ParsedDsn dsn,
+        string level,
+        string message,
+        Exception? exception,
+        Dictionary<string, string> tags,
+        Dictionary<string, object?> contexts)
+        => EnqueueRawEnvelope(dsn, () => BuildEnvelope(dsn, level, message, exception, tags, contexts));
+
+    private static void EnqueueRawEnvelope(ParsedDsn dsn, Func<byte[]> buildPayload)
+    {
+        byte[] body;
+        try
+        {
+            body = buildPayload();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex.Message);
+            return;
+        }
+
+        var task = Task.Run(async () =>
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, dsn.EnvelopeUrl);
+                request.Headers.TryAddWithoutValidation(
+                    "X-Sentry-Auth",
+                    $"Sentry sentry_version=7, sentry_client=ymm4-fve/{PluginVersion}, sentry_key={dsn.PublicKey}");
+                request.Content = new ByteArrayContent(body);
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-sentry-envelope");
+                using var response = await Client.SendAsync(request).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine(ex.Message);
+            }
+        });
+        Volatile.Write(ref _lastSendTask, task);
+    }
+
+    private static bool CanSendTelemetry()
+        => FastVideoEncoderSettings.Default.SendAnonymousTelemetry && ConfiguredDsn.Value is not null;
+
+    private static ParsedDsn? ResolveDsn()
+    {
+        var attrDsn = typeof(FastVideoEncoderPlugin).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(static a => a.Key == "SentryDsn")?.Value;
+        if (TryParseDsn(attrDsn, out var parsed))
+            return parsed;
+
+        var envDsn = Environment.GetEnvironmentVariable("FVE_SENTRY_DSN");
+        return TryParseDsn(envDsn, out parsed) ? parsed : null;
+    }
+
+    private static string ResolveVersion(Assembly assembly)
+    {
+        var info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+            return info;
+
+        return assembly.GetName().Version?.ToString() ?? "0.0.0";
+    }
+
+    private static string GetEnvironmentName()
+    {
+#if DEBUG
+        return "debug";
+#else
+        return "release";
+#endif
+    }
+
+    [GeneratedRegex(@"[A-Za-z]:\\[^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsPathRegex();
+
+    [GeneratedRegex(@"\\\\[^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
+    private static partial Regex UncPathRegex();
+
+    [GeneratedRegex(@"/(?:Users|home)/[^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
+    private static partial Regex UnixHomePathRegex();
+}

@@ -6,6 +6,8 @@ namespace YMM4FastVideoEncoder.Core;
 
 internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming timing) : IVideoFileWriter
 {
+    private int _videoFramesWritten;
+
     private IVideoFileWriter Writer { get; } = writer;
 
     private ExportTiming Timing { get; } = timing;
@@ -24,6 +26,7 @@ internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming tim
     {
         var startedAt = Stopwatch.GetTimestamp();
         Writer.WriteVideo(frame);
+        _videoFramesWritten++;
         Timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(startedAt));
     }
 
@@ -46,9 +49,11 @@ internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming tim
         finally
         {
             Timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(startedAt));
-            Timing.WriteLog(status);
+            Timing.WriteLog(status, _videoFramesWritten);
         }
     }
+
+    protected void RecordVideoFrame() => _videoFramesWritten++;
 
     private class BitmapWriter(IVideoFileWriter2 writer, ExportTiming timing)
         : MeasuredVideoFileWriter(writer, timing), IVideoFileWriter2
@@ -57,6 +62,7 @@ internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming tim
         {
             var startedAt = Stopwatch.GetTimestamp();
             ((IVideoFileWriter2)Writer).WriteVideo(frame);
+            RecordVideoFrame();
             Timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(startedAt));
         }
     }
