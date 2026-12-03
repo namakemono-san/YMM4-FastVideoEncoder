@@ -7,170 +7,170 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 #include <wrl/client.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <d3d12video.h>
-#include <dxgi1_4.h>
 
 namespace fve
 {
-    HRESULT ProbeD3D12H264Support(
-        ID3D11Device* d3d11Device,
+    HRESULT probe_dx12_h264_support(
+        ID3D11Device* dx11_device,
         uint32_t width,
         uint32_t height,
-        uint32_t fpsNum,
-        uint32_t fpsDen,
-        FveProbeResult& result,
-        std::wstring& errorOut);
+        uint32_t fps_num,
+        uint32_t fps_den,
+        fve_probe_result& result,
+        std::wstring& error_out);
 
-    class D3D12H264Encoder
+    class dx12_h264_encoder
     {
     public:
-        static constexpr uint32_t kSlotCount = 4;
-        static constexpr uint32_t kDpbCount = 2;
+        static constexpr uint32_t k_slot_count = 4;
+        static constexpr uint32_t k_dpb_count = 2;
 
-        D3D12H264Encoder() = default;
-        ~D3D12H264Encoder();
+        dx12_h264_encoder() = default;
+        ~dx12_h264_encoder();
 
-        D3D12H264Encoder(const D3D12H264Encoder&) = delete;
-        D3D12H264Encoder& operator=(const D3D12H264Encoder&) = delete;
+        dx12_h264_encoder(const dx12_h264_encoder&) = delete;
+        dx12_h264_encoder& operator=(const dx12_h264_encoder&) = delete;
+        dx12_h264_encoder(dx12_h264_encoder&&) = delete;
+        dx12_h264_encoder& operator=(dx12_h264_encoder&&) = delete;
 
-        HRESULT Initialize(const FveEncoderConfig& config, std::wstring& errorOut);
-        HRESULT InitializePacketMode(
-            const FveEncoderConfig& config,
-            FvePacketCallback callback,
-            void* userData,
-            std::vector<uint8_t>& outSpsPps,
-            uint32_t& outProfileIdc,
-            uint32_t& outLevelIdc,
-            std::wstring& errorOut);
-        HRESULT BeginChunk(uint64_t startFrameIndex, uint32_t idrPicId, std::wstring& errorOut);
-        HRESULT FlushChunk(std::wstring& errorOut);
-        HRESULT EncodeD3D11Texture(ID3D11Texture2D* texture, bool reusePreviousInput, std::wstring& errorOut);
-        HRESULT EncodeBgraBuffer(const uint8_t* bgraData, uint32_t stride, bool reusePreviousInput, std::wstring& errorOut);
-        HRESULT WriteAudioFloat(const float* samples, uint32_t sampleCount, std::wstring& errorOut);
-        HRESULT Finalize(std::wstring& errorOut);
+        HRESULT initialize(const fve_encoder_config& config, std::wstring& error_out);
+        HRESULT initialize_packet_mode(
+            const fve_encoder_config& config,
+            fve_packet_callback callback,
+            void* user_data,
+            std::vector<uint8_t>& out_sps_pps,
+            uint32_t& out_profile_idc,
+            uint32_t& out_level_idc,
+            std::wstring& error_out);
+        HRESULT begin_chunk(uint64_t start_frame_index, uint32_t idr_pic_id, std::wstring& error_out);
+        HRESULT flush_chunk(std::wstring& error_out);
+        HRESULT encode_dx11_texture(ID3D11Texture2D* texture, bool reuse_previous_input, std::wstring& error_out);
+        HRESULT encode_bgra_buffer(const uint8_t* bgra_data, uint32_t stride, bool reuse_previous_input, std::wstring& error_out);
+        HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out);
+        HRESULT finalize(std::wstring& error_out);
 
     private:
-        struct FrameSlot
+        struct frame_slot
         {
-            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> vpAllocator;
-            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> encAllocator;
-            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> copyAllocator;
-            Microsoft::WRL::ComPtr<ID3D12Resource> nv12Input;
-            Microsoft::WRL::ComPtr<ID3D12Resource> compressedBitstream;
-            Microsoft::WRL::ComPtr<ID3D12Resource> rawMetadata;
-            Microsoft::WRL::ComPtr<ID3D12Resource> resolvedMetadata;
-            Microsoft::WRL::ComPtr<ID3D12Resource> bitstreamReadback;
-            Microsoft::WRL::ComPtr<ID3D11Texture2D> sharedBgraD3D11;
-            Microsoft::WRL::ComPtr<ID3D12Resource> sharedBgraD3D12;
-            uint64_t frameIndex = 0;
-            bool isIdr = false;
-            bool pendingEncode = false;
-            bool pendingCopy = false;
-            uint64_t vpFenceValue = 0;
-            uint64_t encFenceValue = 0;
-            uint64_t copyFenceValue = 0;
-            uint64_t copyBytes = 0;
-            uint64_t writtenSubregions = 0;
-            std::vector<std::pair<uint64_t, uint64_t>> subregionRanges;
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> vp_allocator;
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> enc_allocator;
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> copy_allocator;
+            Microsoft::WRL::ComPtr<ID3D12Resource> nv12_input;
+            Microsoft::WRL::ComPtr<ID3D12Resource> compressed_bitstream;
+            Microsoft::WRL::ComPtr<ID3D12Resource> raw_metadata;
+            Microsoft::WRL::ComPtr<ID3D12Resource> resolved_metadata;
+            Microsoft::WRL::ComPtr<ID3D12Resource> bitstream_readback;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> shared_bgra_dx11;
+            Microsoft::WRL::ComPtr<ID3D12Resource> shared_bgra_dx12;
+            std::vector<std::pair<uint64_t, uint64_t>> subregion_ranges;
+            uint64_t frame_index = 0;
+            uint64_t vp_fence_value = 0;
+            uint64_t enc_fence_value = 0;
+            uint64_t copy_fence_value = 0;
+            uint64_t copy_bytes = 0;
+            uint64_t written_subregions = 0;
+            bool is_idr = false;
+            bool pending_encode = false;
+            bool pending_copy = false;
+            uint8_t reserved[5]{};
         };
 
-        HRESULT InitializeCore(
-            const FveEncoderConfig& config,
-            std::vector<uint8_t>& outSpsPps,
-            uint32_t& outProfileIdc,
-            uint32_t& outLevelIdc,
-            std::wstring& errorOut);
-        HRESULT EnsureD3D11Interop(ID3D11Device* device, std::wstring& errorOut);
-        HRESULT SubmitFrame(uint32_t slotIdx, uint32_t nv12Idx, bool runVideoProcess, std::wstring& errorOut);
-        HRESULT PumpCompleted(std::wstring& errorOut);
-        HRESULT FlushNextEncode(std::wstring& errorOut);
-        HRESULT FlushNextCopy(std::wstring& errorOut);
-        HRESULT WaitForSlotAvailable(uint32_t slotIdx, std::wstring& errorOut);
-        HRESULT WaitFence(ID3D12Fence* fence, HANDLE eventHandle, uint64_t value, std::wstring& errorOut);
-        void Cleanup();
+        HRESULT initialize_core(
+            const fve_encoder_config& config,
+            std::vector<uint8_t>& out_sps_pps,
+            uint32_t& out_profile_idc,
+            uint32_t& out_level_idc,
+            std::wstring& error_out);
+        HRESULT ensure_dx11_interop(ID3D11Device* device, std::wstring& error_out);
+        HRESULT submit_frame(uint32_t slot_idx, uint32_t nv12_idx, bool run_video_process, std::wstring& error_out);
+        HRESULT pump_completed(std::wstring& error_out);
+        HRESULT flush_next_encode(std::wstring& error_out);
+        HRESULT flush_next_copy(std::wstring& error_out);
+        HRESULT wait_for_slot_available(uint32_t slot_idx, std::wstring& error_out);
+        static HRESULT wait_fence(ID3D12Fence* fence, HANDLE event_handle, uint64_t value, std::wstring& error_out);
+        void cleanup();
 
+        mf_muxer muxer_;
+        std::array<frame_slot, k_slot_count> slots_;
+        std::array<uint64_t, k_slot_count> nv12_last_enc_fence_{};
+        std::deque<uint32_t> encode_order_;
+        std::deque<uint32_t> copy_order_;
+        std::vector<uint8_t> nal_scratch_;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, k_dpb_count> dpb_textures_;
+
+        Microsoft::WRL::ComPtr<ID3D12Device> device_;
+        Microsoft::WRL::ComPtr<ID3D12VideoDevice3> video_device_;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> vp_queue_;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> enc_queue_;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> copy_queue_;
+        Microsoft::WRL::ComPtr<ID3D12VideoProcessCommandList> vp_cmd_list_;
+        Microsoft::WRL::ComPtr<ID3D12VideoEncodeCommandList2> enc_cmd_list_;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copy_cmd_list_;
+        Microsoft::WRL::ComPtr<ID3D12VideoProcessor> video_processor_;
+        Microsoft::WRL::ComPtr<ID3D12VideoEncoder> video_encoder_;
+        Microsoft::WRL::ComPtr<ID3D12VideoEncoderHeap> video_encoder_heap_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> dpb_array_;
+        Microsoft::WRL::ComPtr<ID3D12Fence> vp_fence_;
+        Microsoft::WRL::ComPtr<ID3D12Fence> enc_fence_;
+        Microsoft::WRL::ComPtr<ID3D12Fence> copy_fence_;
+        Microsoft::WRL::ComPtr<ID3D11Device> dx11_device_;
+        Microsoft::WRL::ComPtr<ID3D11Device5> dx11_device5_;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext4> dx11_context4_;
+        Microsoft::WRL::ComPtr<ID3D11Fence> dx11_fence_;
+        Microsoft::WRL::ComPtr<ID3D12Fence> dx12_shared_fence_;
+
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR vbr_config_{};
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR cbr_config_{};
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR1 vbr1_config_{};
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR1 cbr1_config_{};
+
+        fve_packet_callback packet_callback_ = nullptr;
+        void* packet_user_data_ = nullptr;
+        HANDLE vp_event_ = nullptr;
+        HANDLE enc_event_ = nullptr;
+        HANDLE copy_event_ = nullptr;
+
+        uint64_t bitstream_buffer_size_ = 0;
+        uint64_t raw_metadata_buffer_size_ = 0;
+        uint64_t resolved_metadata_buffer_size_ = 0;
+        uint64_t vp_fence_value_ = 0;
+        uint64_t enc_fence_value_ = 0;
+        uint64_t copy_fence_value_ = 0;
+        uint64_t shared_fence_value_ = 0;
+        uint64_t total_frames_ = 0;
+        uint64_t current_frame_index_ = 0;
+        size_t next_slot_ = 0;
+
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP cqp_config_{};
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP1 cqp1_config_{};
+        D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264 h264_config_{};
+        D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_H264 h264_gop_{};
+        LUID adapter_luid_{};
+        D3D12_VIDEO_ENCODER_PROFILE_H264 h264_profile_ = D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH;
+        D3D12_VIDEO_ENCODER_LEVELS_H264 h264_level_ = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rate_control_mode_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR;
+        D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAGS rate_control_flags_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
+        DXGI_COLOR_SPACE_TYPE nv12_color_space_ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
         uint32_t width_ = 0;
         uint32_t height_ = 0;
-        uint32_t fpsNum_ = 60;
-        uint32_t fpsDen_ = 1;
-        uint32_t gopLength_ = 120;
-        uint32_t maxSubregions_ = 1;
-        uint64_t bitstreamBufferSize_ = 0;
-        uint64_t rawMetadataBufferSize_ = 0;
-        uint64_t resolvedMetadataBufferSize_ = 0;
-        bool requireTextureArrays_ = false;
+        uint32_t fps_num_ = 60;
+        uint32_t fps_den_ = 1;
+        uint32_t gop_length_ = 120;
+        uint32_t max_subregions_ = 1;
+        uint32_t frame_in_gop_ = 0;
+        uint32_t idr_pic_id_ = 0;
+        uint32_t prev_frame_num_ = 0;
+        uint32_t prev_poc_ = 0;
+        int32_t last_valid_nv12_slot_ = -1;
+        bool require_texture_arrays_ = false;
         bool finalized_ = false;
-
-        D3D12_VIDEO_ENCODER_PROFILE_H264 h264Profile_ = D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH;
-        D3D12_VIDEO_ENCODER_LEVELS_H264 h264Level_ = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
-        D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264 h264Config_{};
-        D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_H264 h264Gop_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rateControlMode_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR;
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAGS rateControlFlags_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
-        bool useRateControlExt1_ = false;
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR vbrConfig_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR cbrConfig_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP cqpConfig_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR1 vbr1Config_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR1 cbr1Config_{};
-        D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP1 cqp1Config_{};
-        DXGI_COLOR_SPACE_TYPE nv12ColorSpace_ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
-
-        LUID adapterLuid_{};
-        Microsoft::WRL::ComPtr<ID3D12Device> device_;
-        Microsoft::WRL::ComPtr<ID3D12VideoDevice3> videoDevice_;
-        Microsoft::WRL::ComPtr<ID3D12CommandQueue> vpQueue_;
-        Microsoft::WRL::ComPtr<ID3D12CommandQueue> encQueue_;
-        Microsoft::WRL::ComPtr<ID3D12CommandQueue> copyQueue_;
-        Microsoft::WRL::ComPtr<ID3D12VideoProcessCommandList> vpCmdList_;
-        Microsoft::WRL::ComPtr<ID3D12VideoEncodeCommandList2> encCmdList_;
-        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyCmdList_;
-        Microsoft::WRL::ComPtr<ID3D12VideoProcessor> videoProcessor_;
-        Microsoft::WRL::ComPtr<ID3D12VideoEncoder> videoEncoder_;
-        Microsoft::WRL::ComPtr<ID3D12VideoEncoderHeap> videoEncoderHeap_;
-
-        Microsoft::WRL::ComPtr<ID3D12Resource> dpbArray_;
-        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kDpbCount> dpbTextures_;
-
-        Microsoft::WRL::ComPtr<ID3D12Fence> vpFence_;
-        Microsoft::WRL::ComPtr<ID3D12Fence> encFence_;
-        Microsoft::WRL::ComPtr<ID3D12Fence> copyFence_;
-        HANDLE vpEvent_ = nullptr;
-        HANDLE encEvent_ = nullptr;
-        HANDLE copyEvent_ = nullptr;
-        uint64_t vpFenceValue_ = 0;
-        uint64_t encFenceValue_ = 0;
-        uint64_t copyFenceValue_ = 0;
-
-        Microsoft::WRL::ComPtr<ID3D11Device> d3d11Device_;
-        Microsoft::WRL::ComPtr<ID3D11Device5> d3d11Device5_;
-        Microsoft::WRL::ComPtr<ID3D11DeviceContext4> d3d11Context4_;
-        Microsoft::WRL::ComPtr<ID3D11Fence> d3d11Fence_;
-        Microsoft::WRL::ComPtr<ID3D12Fence> d3d12SharedFence_;
-        uint64_t sharedFenceValue_ = 0;
-
-        std::array<FrameSlot, kSlotCount> slots_;
-        std::array<uint64_t, kSlotCount> nv12LastEncFence_{};
-        std::deque<uint32_t> encodeOrder_;
-        std::deque<uint32_t> copyOrder_;
-        std::vector<uint8_t> nalScratch_;
-
-        uint64_t totalFrames_ = 0;
-        uint64_t currentFrameIndex_ = 0;
-        uint32_t frameInGop_ = 0;
-        uint32_t idrPicId_ = 0;
-        bool forceNextIdr_ = true;
-        uint32_t prevFrameNum_ = 0;
-        uint32_t prevPoc_ = 0;
-        uint32_t nextSlot_ = 0;
-        int32_t lastValidNv12Slot_ = -1;
-
-        FvePacketCallback packetCallback_ = nullptr;
-        void* packetUserData_ = nullptr;
-        MfMuxer muxer_;
+        bool use_rate_control_ext1_ = false;
+        bool force_next_idr_ = true;
     };
 }

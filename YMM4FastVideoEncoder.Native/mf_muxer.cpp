@@ -2,31 +2,26 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <format>
 #include <mfapi.h>
-#include <mferror.h>
-#include <codecapi.h>
-#include <wmcodecdsp.h>
 
 namespace fve
 {
     namespace
     {
-        std::wstring FormatHr(const wchar_t* step, HRESULT hr)
+        std::wstring format_hr(const wchar_t* step, const HRESULT hr)
         {
-            wchar_t buf[256];
-            swprintf_s(buf, L"%s failed (0x%08X)", step, static_cast<unsigned int>(hr));
-            return buf;
+            return std::format(L"{} failed (0x{:08X})", step, static_cast<unsigned int>(hr));
         }
 
-        uint64_t MulDiv64(uint64_t value, uint64_t num, uint64_t den) noexcept
+        uint64_t mul_div_64(const uint64_t value, const uint64_t num, const uint64_t den) noexcept
         {
             const uint64_t q = value / den;
             const uint64_t r = value % den;
-            return q * num + (r * num) / den;
+            return q * num + r * num / den;
         }
 
-        int16_t FloatToPcm16(float sample) noexcept
+        int16_t float_to_pcm16(const float sample) noexcept
         {
             if (sample >= 1.0f)
                 return 32767;
@@ -39,295 +34,277 @@ namespace fve
                 return -32768;
             return static_cast<int16_t>(v);
         }
-    }
 
-    MfMuxer::~MfMuxer()
-    {
-        Shutdown();
-    }
-
-    HRESULT MfMuxer::Initialize(const MfMuxerConfig& config, std::wstring& errorOut)
-    {
-        fpsNum_ = config.fpsNum > 0 ? config.fpsNum : 60;
-        fpsDen_ = config.fpsDen > 0 ? config.fpsDen : 1;
-        audioSampleRate_ = config.audioSampleRate;
-        audioChannels_ = config.audioChannels;
-        spsPpsAnnexB_ = config.spsPpsAnnexB;
-        hasAudio_ = audioSampleRate_ > 0 && audioChannels_ > 0;
-
-        HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
-        if (FAILED(hr))
+        HRESULT check_hr(const HRESULT hr, const wchar_t* step, std::wstring& error_out)
         {
-            errorOut = FormatHr(L"MFStartup", hr);
+            if (FAILED(hr))
+                error_out = format_hr(step, hr);
             return hr;
         }
-        mfStarted_ = true;
+    }
+
+    mf_muxer::~mf_muxer()
+    {
+        shutdown();
+    }
+
+    HRESULT mf_muxer::initialize(const mf_muxer_config& config, std::wstring& error_out)
+    {
+        fps_num_ = config.fps_num > 0 ? config.fps_num : 60;
+        fps_den_ = config.fps_den > 0 ? config.fps_den : 1;
+        audio_sample_rate_ = config.audio_sample_rate;
+        audio_channels_ = config.audio_channels;
+        sps_pps_annex_b_ = config.sps_pps_annex_b;
+        if (audio_sample_rate_ > 0 && audio_channels_ > 0)
+            state_flags_ |= k_flag_has_audio;
+        else
+            state_flags_ &= ~k_flag_has_audio;
+
+        HRESULT hr = check_hr(MFStartup(MF_VERSION, MFSTARTUP_LITE), L"MFStartup", error_out);
+        if (FAILED(hr))
+            return hr;
+        state_flags_ |= k_flag_mf_started;
 
         Microsoft::WRL::ComPtr<IMFAttributes> attributes;
-        hr = MFCreateAttributes(&attributes, 4);
+        hr = check_hr(MFCreateAttributes(&attributes, 4), L"MFCreateAttributes", error_out);
         if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateAttributes", hr);
             return hr;
-        }
 
-        attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE);
-        attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
-        attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+        if (FAILED(hr = check_hr(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE), L"SetUINT32(HW)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE), L"SetUINT32(Throttle)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4), L"SetGUID(MPEG4)", error_out)))
+            return hr;
 
-        hr = MFCreateSinkWriterFromURL(config.outputPath.c_str(), nullptr, attributes.Get(), &sinkWriter_);
+        hr = check_hr(MFCreateSinkWriterFromURL(config.output_path.c_str(), nullptr, attributes.Get(), &sink_writer_), L"MFCreateSinkWriterFromURL", error_out);
         if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateSinkWriterFromURL", hr);
             return hr;
-        }
 
-        Microsoft::WRL::ComPtr<IMFMediaType> videoType;
-        hr = MFCreateMediaType(&videoType);
+        Microsoft::WRL::ComPtr<IMFMediaType> video_type;
+        hr = check_hr(MFCreateMediaType(&video_type), L"MFCreateMediaType(video)", error_out);
         if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateMediaType(video)", hr);
             return hr;
-        }
 
-        videoType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        videoType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-        videoType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(config.videoBitrate, 0xFFFFFFFFull)));
-        videoType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        MFSetAttributeSize(videoType.Get(), MF_MT_FRAME_SIZE, config.width, config.height);
-        MFSetAttributeRatio(videoType.Get(), MF_MT_FRAME_RATE, fpsNum_, fpsDen_);
-        MFSetAttributeRatio(videoType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        videoType->SetUINT32(MF_MT_MPEG2_PROFILE, config.profileIdc);
-        videoType->SetUINT32(MF_MT_MPEG2_LEVEL, config.levelIdc);
-        videoType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-        videoType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
-        videoType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-        videoType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-        if (!spsPpsAnnexB_.empty())
-        {
-            videoType->SetBlob(
-                MF_MT_MPEG_SEQUENCE_HEADER,
-                spsPpsAnnexB_.data(),
-                static_cast<UINT32>(spsPpsAnnexB_.size()));
-        }
-
-        hr = sinkWriter_->AddStream(videoType.Get(), &videoStreamIndex_);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"AddStream(video)", hr);
+        if (FAILED(hr = check_hr(video_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), L"SetGUID(Video)", error_out)))
             return hr;
-        }
-
-        hr = sinkWriter_->SetInputMediaType(videoStreamIndex_, videoType.Get(), nullptr);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"SetInputMediaType(video)", hr);
+        if (FAILED(hr = check_hr(video_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264), L"SetGUID(H264)", error_out)))
             return hr;
-        }
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(config.video_bitrate, 0xFFFFFFFFull))), L"SetUINT32(Bitrate)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive), L"SetUINT32(Interlace)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(MFSetAttributeSize(video_type.Get(), MF_MT_FRAME_SIZE, config.width, config.height), L"MFSetAttributeSize", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(MFSetAttributeRatio(video_type.Get(), MF_MT_FRAME_RATE, fps_num_, fps_den_), L"MFSetAttributeRatio(FPS)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(MFSetAttributeRatio(video_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1), L"MFSetAttributeRatio(PAR)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_MPEG2_PROFILE, config.profile_idc), L"SetUINT32(Profile)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_MPEG2_LEVEL, config.level_idc), L"SetUINT32(Level)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709), L"SetUINT32(Primaries)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709), L"SetUINT32(Transfer)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709), L"SetUINT32(Matrix)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235), L"SetUINT32(Range)", error_out)))
+            return hr;
 
-        if (hasAudio_)
+        if (!sps_pps_annex_b_.empty())
         {
-            Microsoft::WRL::ComPtr<IMFMediaType> audioOutType;
-            hr = MFCreateMediaType(&audioOutType);
-            if (FAILED(hr))
+            if (FAILED(hr = check_hr(
+                video_type->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, sps_pps_annex_b_.data(), static_cast<UINT32>(sps_pps_annex_b_.size())),
+                L"SetBlob(SpsPps)",
+                error_out)))
             {
-                errorOut = FormatHr(L"MFCreateMediaType(audioOut)", hr);
-                return hr;
-            }
-
-            const uint32_t bitrate = config.audioBitrate > 0 ? config.audioBitrate : 192000;
-            audioOutType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-            audioOutType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
-            audioOutType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-            audioOutType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audioSampleRate_);
-            audioOutType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audioChannels_);
-            audioOutType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitrate / 8);
-            audioOutType->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
-            audioOutType->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29);
-
-            hr = sinkWriter_->AddStream(audioOutType.Get(), &audioStreamIndex_);
-            if (FAILED(hr))
-            {
-                errorOut = FormatHr(L"AddStream(audio)", hr);
-                return hr;
-            }
-
-            Microsoft::WRL::ComPtr<IMFMediaType> audioInType;
-            hr = MFCreateMediaType(&audioInType);
-            if (FAILED(hr))
-            {
-                errorOut = FormatHr(L"MFCreateMediaType(audioIn)", hr);
-                return hr;
-            }
-
-            const uint32_t blockAlign = audioChannels_ * 2;
-            audioInType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-            audioInType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-            audioInType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-            audioInType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audioSampleRate_);
-            audioInType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audioChannels_);
-            audioInType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, blockAlign);
-            audioInType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audioSampleRate_ * blockAlign);
-
-            hr = sinkWriter_->SetInputMediaType(audioStreamIndex_, audioInType.Get(), nullptr);
-            if (FAILED(hr))
-            {
-                errorOut = FormatHr(L"SetInputMediaType(audio)", hr);
                 return hr;
             }
         }
 
-        hr = sinkWriter_->BeginWriting();
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"BeginWriting", hr);
+        if (FAILED(hr = check_hr(sink_writer_->AddStream(video_type.Get(), &video_stream_index_), L"AddStream(video)", error_out)))
             return hr;
+        if (FAILED(hr = check_hr(sink_writer_->SetInputMediaType(video_stream_index_, video_type.Get(), nullptr), L"SetInputMediaType(video)", error_out)))
+            return hr;
+
+        if ((state_flags_ & k_flag_has_audio) != 0)
+        {
+            Microsoft::WRL::ComPtr<IMFMediaType> audio_out_type;
+            if (FAILED(hr = check_hr(MFCreateMediaType(&audio_out_type), L"MFCreateMediaType(audioOut)", error_out)))
+                return hr;
+
+            const uint32_t bitrate = config.audio_bitrate > 0 ? config.audio_bitrate : 192000;
+            if (FAILED(hr = check_hr(audio_out_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), L"SetGUID(Audio)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC), L"SetGUID(AAC)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16), L"SetUINT32(BitsOut)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_sample_rate_), L"SetUINT32(RateOut)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels_), L"SetUINT32(ChOut)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitrate / 8), L"SetUINT32(AvgBytesOut)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0), L"SetUINT32(AacPayload)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29), L"SetUINT32(AacProfile)", error_out)))
+                return hr;
+
+            if (FAILED(hr = check_hr(sink_writer_->AddStream(audio_out_type.Get(), &audio_stream_index_), L"AddStream(audio)", error_out)))
+                return hr;
+
+            Microsoft::WRL::ComPtr<IMFMediaType> audio_in_type;
+            if (FAILED(hr = check_hr(MFCreateMediaType(&audio_in_type), L"MFCreateMediaType(audioIn)", error_out)))
+                return hr;
+
+            const uint32_t block_align = audio_channels_ * 2;
+            if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), L"SetGUID(AudioIn)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM), L"SetGUID(PCM)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16), L"SetUINT32(BitsIn)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_sample_rate_), L"SetUINT32(RateIn)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels_), L"SetUINT32(ChIn)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align), L"SetUINT32(BlockAlign)", error_out)))
+                return hr;
+            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_sample_rate_ * block_align), L"SetUINT32(AvgBytesIn)", error_out)))
+                return hr;
+
+            if (FAILED(hr = check_hr(sink_writer_->SetInputMediaType(audio_stream_index_, audio_in_type.Get(), nullptr), L"SetInputMediaType(audio)", error_out)))
+                return hr;
         }
 
-        return S_OK;
+        return check_hr(sink_writer_->BeginWriting(), L"BeginWriting", error_out);
     }
 
-    HRESULT MfMuxer::WriteVideoFrame(const uint8_t* data, size_t size, uint64_t frameIndex, bool isIdr, std::wstring& errorOut)
+    HRESULT mf_muxer::write_video_frame(const uint8_t* data, const size_t size, const uint64_t frame_index, const bool is_idr, std::wstring& error_out)
     {
-        if (!sinkWriter_ || finalized_)
+        if (!sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
             return E_UNEXPECTED;
 
-        const size_t headerSize = isIdr ? spsPpsAnnexB_.size() : 0;
-        const size_t totalSize = headerSize + size;
+        const size_t header_size = is_idr ? sps_pps_annex_b_.size() : 0;
+        const size_t total_size = header_size + size;
 
         Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-        HRESULT hr = MFCreateMemoryBuffer(static_cast<DWORD>(totalSize), &buffer);
+        HRESULT hr = check_hr(MFCreateMemoryBuffer(static_cast<DWORD>(total_size), &buffer), L"MFCreateMemoryBuffer(video)", error_out);
         if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateMemoryBuffer(video)", hr);
             return hr;
-        }
 
         BYTE* dest = nullptr;
-        hr = buffer->Lock(&dest, nullptr, nullptr);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"IMFMediaBuffer::Lock(video)", hr);
+        if (FAILED(hr = check_hr(buffer->Lock(&dest, nullptr, nullptr), L"IMFMediaBuffer::Lock(video)", error_out)))
             return hr;
-        }
 
-        if (headerSize > 0)
-            std::memcpy(dest, spsPpsAnnexB_.data(), headerSize);
+        if (header_size > 0)
+            std::memcpy(dest, sps_pps_annex_b_.data(), header_size);
         if (size > 0)
-            std::memcpy(dest + headerSize, data, size);
+            std::memcpy(dest + header_size, data, size);
 
-        buffer->Unlock();
-        buffer->SetCurrentLength(static_cast<DWORD>(totalSize));
+        if (FAILED(hr = check_hr(buffer->Unlock(), L"IMFMediaBuffer::Unlock(video)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(buffer->SetCurrentLength(static_cast<DWORD>(total_size)), L"SetCurrentLength(video)", error_out)))
+            return hr;
 
         Microsoft::WRL::ComPtr<IMFSample> sample;
-        hr = MFCreateSample(&sample);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateSample(video)", hr);
+        if (FAILED(hr = check_hr(MFCreateSample(&sample), L"MFCreateSample(video)", error_out)))
             return hr;
+        if (FAILED(hr = check_hr(sample->AddBuffer(buffer.Get()), L"AddBuffer(video)", error_out)))
+            return hr;
+
+        const uint64_t pts = mul_div_64(frame_index, 10000000ull * fps_den_, fps_num_);
+        const uint64_t next_pts = mul_div_64(frame_index + 1, 10000000ull * fps_den_, fps_num_);
+        if (FAILED(hr = check_hr(sample->SetSampleTime(static_cast<LONGLONG>(pts)), L"SetSampleTime(video)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(sample->SetSampleDuration(static_cast<LONGLONG>(next_pts - pts)), L"SetSampleDuration(video)", error_out)))
+            return hr;
+        if (is_idr)
+        {
+            if (FAILED(hr = check_hr(sample->SetUINT32(MFSampleExtension_CleanPoint, 1), L"SetUINT32(CleanPoint)", error_out)))
+                return hr;
         }
 
-        sample->AddBuffer(buffer.Get());
-
-        const uint64_t pts = MulDiv64(frameIndex, 10000000ull * fpsDen_, fpsNum_);
-        const uint64_t nextPts = MulDiv64(frameIndex + 1, 10000000ull * fpsDen_, fpsNum_);
-        sample->SetSampleTime(static_cast<LONGLONG>(pts));
-        sample->SetSampleDuration(static_cast<LONGLONG>(nextPts - pts));
-        if (isIdr)
-            sample->SetUINT32(MFSampleExtension_CleanPoint, 1);
-
-        std::lock_guard<std::mutex> lock(writeMutex_);
-        hr = sinkWriter_->WriteSample(videoStreamIndex_, sample.Get());
-        if (FAILED(hr))
-            errorOut = FormatHr(L"WriteSample(video)", hr);
-        return hr;
+        std::scoped_lock lock(write_mutex_);
+        return check_hr(sink_writer_->WriteSample(video_stream_index_, sample.Get()), L"WriteSample(video)", error_out);
     }
 
-    HRESULT MfMuxer::WriteAudioFloat(const float* samples, uint32_t sampleCount, std::wstring& errorOut)
+    HRESULT mf_muxer::write_audio_float(const float* samples, const uint32_t sample_count, std::wstring& error_out)
     {
-        if (!hasAudio_ || sampleCount == 0)
+        if ((state_flags_ & k_flag_has_audio) == 0 || sample_count == 0)
             return S_OK;
-        if (!sinkWriter_ || finalized_)
+        if (!sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
             return E_UNEXPECTED;
 
-        const uint32_t frameCount = sampleCount / audioChannels_;
-        if (frameCount == 0)
+        const uint32_t frame_count = sample_count / audio_channels_;
+        if (frame_count == 0)
             return S_OK;
 
-        const uint32_t alignedSamples = frameCount * audioChannels_;
-        pcmScratch_.resize(alignedSamples);
-        for (uint32_t i = 0; i < alignedSamples; ++i)
-            pcmScratch_[i] = FloatToPcm16(samples[i]);
+        const uint32_t aligned_samples = frame_count * audio_channels_;
+        pcm_scratch_.resize(aligned_samples);
+        for (uint32_t i = 0; i < aligned_samples; ++i)
+            pcm_scratch_[i] = float_to_pcm16(samples[i]);
 
-        const DWORD byteCount = static_cast<DWORD>(alignedSamples * sizeof(int16_t));
+        const auto byte_count = static_cast<DWORD>(aligned_samples * sizeof(int16_t));
         Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-        HRESULT hr = MFCreateMemoryBuffer(byteCount, &buffer);
+        HRESULT hr = check_hr(MFCreateMemoryBuffer(byte_count, &buffer), L"MFCreateMemoryBuffer(audio)", error_out);
         if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateMemoryBuffer(audio)", hr);
             return hr;
-        }
 
         BYTE* dest = nullptr;
-        hr = buffer->Lock(&dest, nullptr, nullptr);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"IMFMediaBuffer::Lock(audio)", hr);
+        if (FAILED(hr = check_hr(buffer->Lock(&dest, nullptr, nullptr), L"IMFMediaBuffer::Lock(audio)", error_out)))
             return hr;
-        }
 
-        std::memcpy(dest, pcmScratch_.data(), byteCount);
-        buffer->Unlock();
-        buffer->SetCurrentLength(byteCount);
+        std::memcpy(dest, pcm_scratch_.data(), byte_count);
+        if (FAILED(hr = check_hr(buffer->Unlock(), L"IMFMediaBuffer::Unlock(audio)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(buffer->SetCurrentLength(byte_count), L"SetCurrentLength(audio)", error_out)))
+            return hr;
 
         Microsoft::WRL::ComPtr<IMFSample> sample;
-        hr = MFCreateSample(&sample);
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"MFCreateSample(audio)", hr);
+        if (FAILED(hr = check_hr(MFCreateSample(&sample), L"MFCreateSample(audio)", error_out)))
             return hr;
-        }
+        if (FAILED(hr = check_hr(sample->AddBuffer(buffer.Get()), L"AddBuffer(audio)", error_out)))
+            return hr;
 
-        sample->AddBuffer(buffer.Get());
+        const uint64_t pts = mul_div_64(total_audio_frames_, 10000000ull, audio_sample_rate_);
+        const uint64_t next_pts = mul_div_64(total_audio_frames_ + frame_count, 10000000ull, audio_sample_rate_);
+        total_audio_frames_ += frame_count;
 
-        const uint64_t pts = MulDiv64(totalAudioFrames_, 10000000ull, audioSampleRate_);
-        const uint64_t nextPts = MulDiv64(totalAudioFrames_ + frameCount, 10000000ull, audioSampleRate_);
-        totalAudioFrames_ += frameCount;
+        if (FAILED(hr = check_hr(sample->SetSampleTime(static_cast<LONGLONG>(pts)), L"SetSampleTime(audio)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(sample->SetSampleDuration(static_cast<LONGLONG>(next_pts - pts)), L"SetSampleDuration(audio)", error_out)))
+            return hr;
 
-        sample->SetSampleTime(static_cast<LONGLONG>(pts));
-        sample->SetSampleDuration(static_cast<LONGLONG>(nextPts - pts));
+        std::scoped_lock lock(write_mutex_);
+        return check_hr(sink_writer_->WriteSample(audio_stream_index_, sample.Get()), L"WriteSample(audio)", error_out);
+    }
 
-        std::lock_guard<std::mutex> lock(writeMutex_);
-        hr = sinkWriter_->WriteSample(audioStreamIndex_, sample.Get());
-        if (FAILED(hr))
-            errorOut = FormatHr(L"WriteSample(audio)", hr);
+    HRESULT mf_muxer::finalize(std::wstring& error_out)
+    {
+        if ((state_flags_ & k_flag_finalized) != 0)
+            return S_OK;
+        state_flags_ |= k_flag_finalized;
+
+        if (!sink_writer_)
+            return S_OK;
+
+        std::scoped_lock lock(write_mutex_);
+        const HRESULT hr = check_hr(sink_writer_->Finalize(), L"IMFSinkWriter::Finalize", error_out);
+        sink_writer_.Reset();
         return hr;
     }
 
-    HRESULT MfMuxer::Finalize(std::wstring& errorOut)
+    void mf_muxer::shutdown()
     {
-        if (finalized_)
-            return S_OK;
-        finalized_ = true;
-
-        if (!sinkWriter_)
-            return S_OK;
-
-        std::lock_guard<std::mutex> lock(writeMutex_);
-        const HRESULT hr = sinkWriter_->Finalize();
-        if (FAILED(hr))
-            errorOut = FormatHr(L"IMFSinkWriter::Finalize", hr);
-        sinkWriter_.Reset();
-        return hr;
-    }
-
-    void MfMuxer::Shutdown()
-    {
-        sinkWriter_.Reset();
-        if (mfStarted_)
+        sink_writer_.Reset();
+        if ((state_flags_ & k_flag_mf_started) != 0)
         {
-            MFShutdown();
-            mfStarted_ = false;
+            static_cast<void>(MFShutdown());
+            state_flags_ &= ~k_flag_mf_started;
         }
     }
 }

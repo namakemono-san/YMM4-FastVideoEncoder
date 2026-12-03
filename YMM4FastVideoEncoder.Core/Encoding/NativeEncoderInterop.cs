@@ -1,10 +1,11 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace YMM4FastVideoEncoder.Core.Encoding;
 
-internal static unsafe class NativeEncoderInterop
+internal static partial class NativeEncoderInterop
 {
     private const string DllName = "YMM4FastVideoEncoder.Native.dll";
 
@@ -19,23 +20,33 @@ internal static unsafe class NativeEncoderInterop
             return 0;
 
         var assemblyDir = Path.GetDirectoryName(assembly.Location);
-        if (!string.IsNullOrEmpty(assemblyDir))
-        {
-            var localPath = Path.Combine(assemblyDir, DllName);
-            if (File.Exists(localPath) && NativeLibrary.TryLoad(localPath, out var handle))
-                return handle;
+        if (string.IsNullOrEmpty(assemblyDir))
+            return NativeLibrary.TryLoad(libraryName, assembly, searchPath, out var fallbackHandle) ? fallbackHandle : 0;
 
-            var nativeSubPath = Path.Combine(assemblyDir, "Native", DllName);
-            if (File.Exists(nativeSubPath) && NativeLibrary.TryLoad(nativeSubPath, out var subHandle))
-                return subHandle;
-        }
+        var localPath = Path.Combine(assemblyDir, DllName);
+        if (File.Exists(localPath) && NativeLibrary.TryLoad(localPath, out var handle))
+            return handle;
+
+        var nativeSubPath = Path.Combine(assemblyDir, "Native", DllName);
+        if (File.Exists(nativeSubPath) && NativeLibrary.TryLoad(nativeSubPath, out var subHandle))
+            return subHandle;
 
         return NativeLibrary.TryLoad(libraryName, assembly, searchPath, out var defaultHandle) ? defaultHandle : 0;
+    }
+
+    [InlineArray(128)]
+    internal struct AdapterNameBuffer
+    {
+        private ushort _element0;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct FveEncoderConfig
     {
+        public ulong TargetBitrate;
+        public ulong PeakBitrate;
+        public nint D3D11Device;
+        public nint OutputPath;
         public uint Width;
         public uint Height;
         public uint FpsNum;
@@ -43,15 +54,12 @@ internal static unsafe class NativeEncoderInterop
         public uint AudioSampleRate;
         public uint AudioChannels;
         public uint AudioBitrate;
-        public ulong TargetBitrate;
-        public ulong PeakBitrate;
         public uint GopLength;
         public uint Qp;
-        public nint D3D11Device;
-        public nint OutputPath;
+        public uint Reserved;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    [StructLayout(LayoutKind.Sequential)]
     internal struct FveProbeResult
     {
         public int Supported;
@@ -59,58 +67,66 @@ internal static unsafe class NativeEncoderInterop
         public uint ValidationFlags;
         public uint SupportFlags;
         public uint MaxDpbCapacity;
-        public fixed char AdapterName[128];
+        public AdapterNameBuffer AdapterName;
 
         public string GetAdapterName()
         {
-            fixed (char* ptr = AdapterName)
-            {
-                return Marshal.PtrToStringUni((nint)ptr) ?? string.Empty;
-            }
+            ReadOnlySpan<ushort> span = AdapterName;
+            var nullIndex = span.IndexOf((ushort)0);
+            var length = nullIndex >= 0 ? nullIndex : span.Length;
+            return new string(MemoryMarshal.Cast<ushort, char>(span[..length]));
         }
     }
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveProbeD3D12H264(
-        nint d3d11Device,
+    [LibraryImport(DllName, EntryPoint = "fve_probe_dx12_h264")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveProbeD3D12H264(
+        nint device,
         uint width,
         uint height,
         uint fpsNum,
         uint fpsDen,
         out FveProbeResult outResult);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveCreateD3D12H264Encoder(
+    [LibraryImport(DllName, EntryPoint = "fve_create_dx12_h264_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveCreateD3D12H264Encoder(
         in FveEncoderConfig config,
         out nint outHandle);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveEncodeD3D11Texture(
+    [LibraryImport(DllName, EntryPoint = "fve_encode_dx11_texture")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveEncodeD3D11Texture(
         nint handle,
-        nint d3d11Texture,
+        nint texture,
         int reusePreviousInput);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveEncodeBgraBuffer(
+    [LibraryImport(DllName, EntryPoint = "fve_encode_bgra_buffer")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveEncodeBgraBuffer(
         nint handle,
-        byte* bgraData,
+        [In] byte[] bgraData,
         uint stride,
         int reusePreviousInput);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveWriteAudioFloat(
+    [LibraryImport(DllName, EntryPoint = "fve_write_audio_float")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveWriteAudioFloat(
         nint handle,
-        float* samples,
+        [In] float[] samples,
         uint sampleCount);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveFinalizeEncoder(nint handle);
+    [LibraryImport(DllName, EntryPoint = "fve_finalize_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveFinalizeEncoder(nint handle);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern void FveDestroyEncoder(nint handle);
+    [LibraryImport(DllName, EntryPoint = "fve_destroy_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void FveDestroyEncoder(nint handle);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveCreateD3D12H264PacketEncoder(
+    [LibraryImport(DllName, EntryPoint = "fve_create_dx12_h264_packet_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static unsafe partial int FveCreateD3D12H264PacketEncoder(
         in FveEncoderConfig config,
         delegate* unmanaged[Cdecl]<nint, ulong, int, byte*, uint, void> callback,
         nint userData,
@@ -121,49 +137,58 @@ internal static unsafe class NativeEncoderInterop
         out uint outLevelIdc,
         out nint outHandle);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveBeginChunk(
+    [LibraryImport(DllName, EntryPoint = "fve_begin_chunk")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveBeginChunk(
         nint handle,
         ulong startFrameIndex,
         uint idrPicId);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveFlushChunk(nint handle);
+    [LibraryImport(DllName, EntryPoint = "fve_flush_chunk")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveFlushChunk(nint handle);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveCreateMp4Muxer(
+    [LibraryImport(DllName, EntryPoint = "fve_create_mp4_muxer")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveCreateMp4Muxer(
         in FveEncoderConfig config,
-        byte* spsPps,
+        [In] byte[] spsPps,
         uint spsPpsSize,
         uint profileIdc,
         uint levelIdc,
         out nint outMuxer);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveMuxerWriteVideoPacket(
+    [LibraryImport(DllName, EntryPoint = "fve_muxer_write_video_packet")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveMuxerWriteVideoPacket(
         nint muxer,
-        byte* data,
+        [In] byte[] data,
         uint size,
         ulong frameIndex,
         int isIdr);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveMuxerWriteAudioFloat(
+    [LibraryImport(DllName, EntryPoint = "fve_muxer_write_audio_float")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveMuxerWriteAudioFloat(
         nint muxer,
-        float* samples,
+        [In] float[] samples,
         uint sampleCount);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern int FveMuxerFinalize(nint muxer);
+    [LibraryImport(DllName, EntryPoint = "fve_muxer_finalize")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveMuxerFinalize(nint muxer);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern void FveDestroyMp4Muxer(nint muxer);
+    [LibraryImport(DllName, EntryPoint = "fve_destroy_mp4_muxer")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void FveDestroyMp4Muxer(nint muxer);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern uint FveGetLastErrorMessage(char* buffer, uint bufferChars);
+    [LibraryImport(DllName, EntryPoint = "fve_get_last_error_message")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint FveGetLastErrorMessage(ref ushort buffer, uint bufferChars);
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-    internal static extern uint FveBuildH264Headers(
+    [LibraryImport(DllName, EntryPoint = "fve_build_h264_headers")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint FveBuildH264Headers(
         uint width,
         uint height,
         uint fpsNum,
@@ -171,20 +196,19 @@ internal static unsafe class NativeEncoderInterop
         uint profileIdc,
         uint levelIdc,
         int cabac,
-        int transform8x8,
+        int transform8X8,
         uint log2MaxFrameNumMinus4,
         uint log2MaxPicOrderCntLsbMinus4,
-        byte* buffer,
+        [Out] byte[]? buffer,
         uint bufferBytes);
 
     internal static string GetLastErrorMessage()
     {
         Span<char> buffer = stackalloc char[512];
-        fixed (char* ptr = buffer)
-        {
-            var length = FveGetLastErrorMessage(ptr, (uint)buffer.Length);
-            return length > 0 ? new string(ptr, 0, (int)Math.Min(length, (uint)buffer.Length - 1)) : string.Empty;
-        }
+        var length = FveGetLastErrorMessage(
+            ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(buffer)),
+            (uint)buffer.Length);
+        return length > 0 ? new string(buffer[..(int)Math.Min(length, (uint)buffer.Length - 1)]) : string.Empty;
     }
 
     internal static byte[] BuildH264Headers(
@@ -195,7 +219,7 @@ internal static unsafe class NativeEncoderInterop
         uint profileIdc,
         uint levelIdc,
         bool cabac,
-        bool transform8x8,
+        bool transform8X8,
         uint log2MaxFrameNumMinus4,
         uint log2MaxPicOrderCntLsbMinus4)
     {
@@ -207,7 +231,7 @@ internal static unsafe class NativeEncoderInterop
             profileIdc,
             levelIdc,
             cabac ? 1 : 0,
-            transform8x8 ? 1 : 0,
+            transform8X8 ? 1 : 0,
             log2MaxFrameNumMinus4,
             log2MaxPicOrderCntLsbMinus4,
             null,
@@ -216,23 +240,19 @@ internal static unsafe class NativeEncoderInterop
             return [];
 
         var bytes = new byte[required];
-        fixed (byte* ptr = bytes)
-        {
-            FveBuildH264Headers(
-                width,
-                height,
-                fpsNum,
-                fpsDen,
-                profileIdc,
-                levelIdc,
-                cabac ? 1 : 0,
-                transform8x8 ? 1 : 0,
-                log2MaxFrameNumMinus4,
-                log2MaxPicOrderCntLsbMinus4,
-                ptr,
-                required);
-        }
-
-        return bytes;
+        var written = FveBuildH264Headers(
+            width,
+            height,
+            fpsNum,
+            fpsDen,
+            profileIdc,
+            levelIdc,
+            cabac ? 1 : 0,
+            transform8X8 ? 1 : 0,
+            log2MaxFrameNumMinus4,
+            log2MaxPicOrderCntLsbMinus4,
+            bytes,
+            required);
+        return written == required ? bytes : bytes[..(int)Math.Min(written, required)];
     }
 }

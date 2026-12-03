@@ -4,28 +4,28 @@ namespace fve
 {
     namespace
     {
-        class BitWriter
+        class bit_writer
         {
         public:
-            void WriteBits(uint32_t value, int count)
+            void write_bits(const uint32_t value, const int count)
             {
                 for (int i = count - 1; i >= 0; --i)
-                    WriteBit((value >> i) & 1u);
+                    write_bit((value >> i) & 1u);
             }
 
-            void WriteBit(uint32_t bit)
+            void write_bit(const uint32_t bit)
             {
-                currentByte_ = static_cast<uint8_t>((currentByte_ << 1) | (bit & 1u));
-                ++bitCount_;
-                if (bitCount_ == 8)
+                current_byte_ = ((current_byte_ << 1) | (bit & 1u)) & 0xFFu;
+                ++bit_count_;
+                if (bit_count_ == 8)
                 {
-                    bytes_.push_back(currentByte_);
-                    currentByte_ = 0;
-                    bitCount_ = 0;
+                    bytes_.push_back(static_cast<uint8_t>(current_byte_));
+                    current_byte_ = 0;
+                    bit_count_ = 0;
                 }
             }
 
-            void WriteUE(uint32_t value)
+            void write_ue(const uint32_t value)
             {
                 const uint32_t code = value + 1u;
                 int bits = 0;
@@ -33,179 +33,178 @@ namespace fve
                     ++bits;
 
                 for (int i = 0; i < bits - 1; ++i)
-                    WriteBit(0);
+                    write_bit(0);
 
-                WriteBits(code, bits);
+                write_bits(code, bits);
             }
 
-            void WriteSE(int32_t value)
+            void write_se(const int32_t value)
             {
                 const uint32_t mapped = value <= 0
                     ? static_cast<uint32_t>(-2 * value)
                     : static_cast<uint32_t>(2 * value - 1);
-                WriteUE(mapped);
+                write_ue(mapped);
             }
 
-            void WriteRbspTrailingBits()
+            void write_rbsp_trailing_bits()
             {
-                WriteBit(1);
-                while (bitCount_ != 0)
-                    WriteBit(0);
+                write_bit(1);
+                while (bit_count_ != 0)
+                    write_bit(0);
             }
 
-            const std::vector<uint8_t>& Bytes() const noexcept
+            [[nodiscard]] const std::vector<uint8_t>& bytes() const noexcept
             {
                 return bytes_;
             }
 
         private:
             std::vector<uint8_t> bytes_;
-            uint8_t currentByte_ = 0;
-            int bitCount_ = 0;
+            uint32_t bit_count_ = 0;
+            uint32_t current_byte_ = 0;
         };
 
-        void AppendAnnexBNal(std::vector<uint8_t>& out, uint8_t nalHeader, const std::vector<uint8_t>& rbsp)
+        void append_annex_b_nal(std::vector<uint8_t>& out, const uint8_t nal_header, const std::vector<uint8_t>& rbsp)
         {
             out.push_back(0x00);
             out.push_back(0x00);
             out.push_back(0x00);
             out.push_back(0x01);
-            out.push_back(nalHeader);
+            out.push_back(nal_header);
 
-            int zeroCount = 0;
-            for (uint8_t b : rbsp)
+            int zero_count = 0;
+            for (const uint8_t b : rbsp)
             {
-                if (zeroCount == 2 && b <= 0x03)
+                if (zero_count == 2 && b <= 0x03)
                 {
                     out.push_back(0x03);
-                    zeroCount = 0;
+                    zero_count = 0;
                 }
 
                 out.push_back(b);
                 if (b == 0x00)
-                    ++zeroCount;
+                    ++zero_count;
                 else
-                    zeroCount = 0;
+                    zero_count = 0;
             }
         }
 
-        std::vector<uint8_t> BuildSpsRbsp(const H264HeaderParams& p)
+        std::vector<uint8_t> build_sps_rbsp(const h264_header_params& p)
         {
-            BitWriter w;
-            w.WriteBits(p.profileIdc, 8);
-            w.WriteBits(0, 8);
-            w.WriteBits(p.levelIdc, 8);
-            w.WriteUE(0);
+            bit_writer w;
+            w.write_bits(p.profile_idc, 8);
+            w.write_bits(0, 8);
+            w.write_bits(p.level_idc, 8);
+            w.write_ue(0);
 
-            if (p.profileIdc == 100 || p.profileIdc == 110 || p.profileIdc == 122 || p.profileIdc == 244)
+            if (p.profile_idc == 100 || p.profile_idc == 110 || p.profile_idc == 122 || p.profile_idc == 244)
             {
-                w.WriteUE(1);
-                w.WriteUE(0);
-                w.WriteUE(0);
-                w.WriteBit(0);
-                w.WriteBit(0);
+                w.write_ue(1);
+                w.write_ue(0);
+                w.write_ue(0);
+                w.write_bit(0);
+                w.write_bit(0);
             }
 
-            w.WriteUE(p.log2MaxFrameNumMinus4);
-            w.WriteUE(0);
-            w.WriteUE(p.log2MaxPicOrderCntLsbMinus4);
-            w.WriteUE(p.maxNumRefFrames);
-            w.WriteBit(0);
+            w.write_ue(p.log2_max_frame_num_minus4);
+            w.write_ue(0);
+            w.write_ue(p.log2_max_pic_order_cnt_lsb_minus4);
+            w.write_ue(p.max_num_ref_frames);
+            w.write_bit(0);
 
-            const uint32_t mbWidth = (p.width + 15u) / 16u;
-            const uint32_t mbHeight = (p.height + 15u) / 16u;
-            w.WriteUE(mbWidth - 1u);
-            w.WriteUE(mbHeight - 1u);
+            const uint32_t mb_width = (p.width + 15u) / 16u;
+            const uint32_t mb_height = (p.height + 15u) / 16u;
+            w.write_ue(mb_width - 1u);
+            w.write_ue(mb_height - 1u);
 
-            w.WriteBit(1);
-            w.WriteBit(1);
+            w.write_bit(1);
+            w.write_bit(1);
 
-            const uint32_t cropRight = (mbWidth * 16u - p.width) / 2u;
-            const uint32_t cropBottom = (mbHeight * 16u - p.height) / 2u;
-            if (cropRight > 0 || cropBottom > 0)
+            const uint32_t crop_right = (mb_width * 16u - p.width) / 2u;
+            if (const uint32_t crop_bottom = (mb_height * 16u - p.height) / 2u; crop_right > 0 || crop_bottom > 0)
             {
-                w.WriteBit(1);
-                w.WriteUE(0);
-                w.WriteUE(cropRight);
-                w.WriteUE(0);
-                w.WriteUE(cropBottom);
-            }
-            else
-            {
-                w.WriteBit(0);
-            }
-
-            w.WriteBit(1);
-            w.WriteBit(0);
-            w.WriteBit(0);
-
-            w.WriteBit(1);
-            w.WriteBits(5, 3);
-            w.WriteBit(0);
-            w.WriteBit(1);
-            w.WriteBits(1, 8);
-            w.WriteBits(1, 8);
-            w.WriteBits(1, 8);
-
-            w.WriteBit(0);
-
-            if (p.fpsNum > 0 && p.fpsDen > 0)
-            {
-                w.WriteBit(1);
-                w.WriteBits(p.fpsDen, 32);
-                w.WriteBits(p.fpsNum * 2u, 32);
-                w.WriteBit(1);
+                w.write_bit(1);
+                w.write_ue(0);
+                w.write_ue(crop_right);
+                w.write_ue(0);
+                w.write_ue(crop_bottom);
             }
             else
             {
-                w.WriteBit(0);
+                w.write_bit(0);
             }
 
-            w.WriteBit(0);
-            w.WriteBit(0);
-            w.WriteBit(0);
-            w.WriteBit(0);
+            w.write_bit(1);
+            w.write_bit(0);
+            w.write_bit(0);
 
-            w.WriteRbspTrailingBits();
-            return w.Bytes();
+            w.write_bit(1);
+            w.write_bits(5, 3);
+            w.write_bit(0);
+            w.write_bit(1);
+            w.write_bits(1, 8);
+            w.write_bits(1, 8);
+            w.write_bits(1, 8);
+
+            w.write_bit(0);
+
+            if (p.fps_num > 0 && p.fps_den > 0)
+            {
+                w.write_bit(1);
+                w.write_bits(p.fps_den, 32);
+                w.write_bits(p.fps_num * 2u, 32);
+                w.write_bit(1);
+            }
+            else
+            {
+                w.write_bit(0);
+            }
+
+            w.write_bit(0);
+            w.write_bit(0);
+            w.write_bit(0);
+            w.write_bit(0);
+
+            w.write_rbsp_trailing_bits();
+            return w.bytes();
         }
 
-        std::vector<uint8_t> BuildPpsRbsp(const H264HeaderParams& p)
+        std::vector<uint8_t> build_pps_rbsp(const h264_header_params& p)
         {
-            BitWriter w;
-            w.WriteUE(0);
-            w.WriteUE(0);
-            w.WriteBit(p.cabac ? 1u : 0u);
-            w.WriteBit(0);
-            w.WriteUE(0);
-            w.WriteUE(0);
-            w.WriteUE(0);
-            w.WriteBit(0);
-            w.WriteBits(0, 2);
-            w.WriteSE(0);
-            w.WriteSE(0);
-            w.WriteSE(0);
-            w.WriteBit(1);
-            w.WriteBit(p.constrainedIntraPred ? 1u : 0u);
-            w.WriteBit(0);
+            bit_writer w;
+            w.write_ue(0);
+            w.write_ue(0);
+            w.write_bit(p.cabac ? 1u : 0u);
+            w.write_bit(0);
+            w.write_ue(0);
+            w.write_ue(0);
+            w.write_ue(0);
+            w.write_bit(0);
+            w.write_bits(0, 2);
+            w.write_se(0);
+            w.write_se(0);
+            w.write_se(0);
+            w.write_bit(1);
+            w.write_bit(p.constrained_intra_pred ? 1u : 0u);
+            w.write_bit(0);
 
-            if (p.profileIdc == 100 && p.transform8x8)
+            if (p.profile_idc == 100 && p.enable_transform_block)
             {
-                w.WriteBit(1);
-                w.WriteBit(0);
-                w.WriteSE(0);
+                w.write_bit(1);
+                w.write_bit(0);
+                w.write_se(0);
             }
 
-            w.WriteRbspTrailingBits();
-            return w.Bytes();
+            w.write_rbsp_trailing_bits();
+            return w.bytes();
         }
     }
 
-    std::vector<uint8_t> BuildH264SpsPpsAnnexB(const H264HeaderParams& params)
+    std::vector<uint8_t> build_h264_sps_pps_annex_b(const h264_header_params& params)
     {
         std::vector<uint8_t> result;
-        AppendAnnexBNal(result, 0x67, BuildSpsRbsp(params));
-        AppendAnnexBNal(result, 0x68, BuildPpsRbsp(params));
+        append_annex_b_nal(result, 0x67, build_sps_rbsp(params));
+        append_annex_b_nal(result, 0x68, build_pps_rbsp(params));
         return result;
     }
 }

@@ -10,128 +10,129 @@
 
 extern "C" {
 
-struct FveEncoderConfig
+struct fve_encoder_config
 {
+    uint64_t target_bitrate;
+    uint64_t peak_bitrate;
+    void* dx11_device;
+    const wchar_t* output_path;
     uint32_t width;
     uint32_t height;
-    uint32_t fpsNum;
-    uint32_t fpsDen;
-    uint32_t audioSampleRate;
-    uint32_t audioChannels;
-    uint32_t audioBitrate;
-    uint64_t targetBitrate;
-    uint64_t peakBitrate;
-    uint32_t gopLength;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    uint32_t audio_bitrate;
+    uint32_t gop_length;
     uint32_t qp;
-    void* d3d11Device;
-    const wchar_t* outputPath;
+    uint32_t reserved;
 };
 
-struct FveProbeResult
+struct fve_probe_result
 {
     int32_t supported;
     int32_t hresult;
-    uint32_t validationFlags;
-    uint32_t supportFlags;
-    uint32_t maxDpbCapacity;
-    wchar_t adapterName[128];
+    uint32_t validation_flags;
+    uint32_t support_flags;
+    uint32_t max_dpb_capacity;
+    wchar_t adapter_name[128];
 };
 
-FVE_API int32_t FveProbeD3D12H264(
-    void* d3d11Device,
-    uint32_t width,
-    uint32_t height,
-    uint32_t fpsNum,
-    uint32_t fpsDen,
-    FveProbeResult* outResult);
-
-FVE_API int32_t FveCreateD3D12H264Encoder(
-    const FveEncoderConfig* config,
-    void** outHandle);
-
-FVE_API int32_t FveEncodeD3D11Texture(
-    void* handle,
-    void* d3d11Texture,
-    int32_t reusePreviousInput);
-
-FVE_API int32_t FveEncodeBgraBuffer(
-    void* handle,
-    const uint8_t* bgraData,
-    uint32_t stride,
-    int32_t reusePreviousInput);
-
-FVE_API int32_t FveWriteAudioFloat(
-    void* handle,
-    const float* samples,
-    uint32_t sampleCount);
-
-FVE_API int32_t FveFinalizeEncoder(void* handle);
-
-FVE_API void FveDestroyEncoder(void* handle);
-
-typedef void(__cdecl* FvePacketCallback)(
-    void* userData,
-    uint64_t frameIndex,
-    int32_t isIdr,
+using fve_packet_callback = void(__cdecl*)(
+    void* user_data,
+    uint64_t frame_index,
+    int32_t is_idr,
     const uint8_t* data,
     uint32_t size);
 
-FVE_API int32_t FveCreateD3D12H264PacketEncoder(
-    const FveEncoderConfig* config,
-    FvePacketCallback callback,
-    void* userData,
-    uint8_t* outSpsPps,
-    uint32_t spsPpsCapacity,
-    uint32_t* outSpsPpsSize,
-    uint32_t* outProfileIdc,
-    uint32_t* outLevelIdc,
-    void** outHandle);
+FVE_API int32_t fve_probe_dx12_h264(
+    void* dx11_device,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    fve_probe_result* out_result);
 
-FVE_API int32_t FveBeginChunk(
+FVE_API int32_t fve_create_dx12_h264_encoder(
+    const fve_encoder_config* config,
+    void** out_handle);
+
+FVE_API int32_t fve_encode_dx11_texture(
     void* handle,
-    uint64_t startFrameIndex,
-    uint32_t idrPicId);
+    void* dx11_texture,
+    int32_t reuse_previous_input);
 
-FVE_API int32_t FveFlushChunk(void* handle);
+FVE_API int32_t fve_encode_bgra_buffer(
+    void* handle,
+    const uint8_t* bgra_data,
+    uint32_t stride,
+    int32_t reuse_previous_input);
 
-FVE_API int32_t FveCreateMp4Muxer(
-    const FveEncoderConfig* config,
-    const uint8_t* spsPps,
-    uint32_t spsPpsSize,
-    uint32_t profileIdc,
-    uint32_t levelIdc,
-    void** outMuxer);
+FVE_API int32_t fve_write_audio_float(
+    void* handle,
+    const float* samples,
+    uint32_t sample_count);
 
-FVE_API int32_t FveMuxerWriteVideoPacket(
+FVE_API int32_t fve_finalize_encoder(void* handle);
+
+FVE_API void fve_destroy_encoder(void* handle);
+
+FVE_API int32_t fve_create_dx12_h264_packet_encoder(
+    const fve_encoder_config* config,
+    fve_packet_callback callback,
+    void* user_data,
+    uint8_t* out_sps_pps,
+    uint32_t sps_pps_capacity,
+    uint32_t* out_sps_pps_size,
+    uint32_t* out_profile_idc,
+    uint32_t* out_level_idc,
+    void** out_handle);
+
+FVE_API int32_t fve_begin_chunk(
+    void* handle,
+    uint64_t start_frame_index,
+    uint32_t idr_pic_id);
+
+FVE_API int32_t fve_flush_chunk(void* handle);
+
+FVE_API int32_t fve_create_mp4_muxer(
+    const fve_encoder_config* config,
+    const uint8_t* sps_pps,
+    uint32_t sps_pps_size,
+    uint32_t profile_idc,
+    uint32_t level_idc,
+    void** out_muxer);
+
+FVE_API int32_t fve_muxer_write_video_packet(
     void* muxer,
     const uint8_t* data,
     uint32_t size,
-    uint64_t frameIndex,
-    int32_t isIdr);
+    uint64_t frame_index,
+    int32_t is_idr);
 
-FVE_API int32_t FveMuxerWriteAudioFloat(
+FVE_API int32_t fve_muxer_write_audio_float(
     void* muxer,
     const float* samples,
-    uint32_t sampleCount);
+    uint32_t sample_count);
 
-FVE_API int32_t FveMuxerFinalize(void* muxer);
+FVE_API int32_t fve_muxer_finalize(void* muxer);
 
-FVE_API void FveDestroyMp4Muxer(void* muxer);
+FVE_API void fve_destroy_mp4_muxer(void* muxer);
 
-FVE_API uint32_t FveGetLastErrorMessage(wchar_t* buffer, uint32_t bufferChars);
+FVE_API uint32_t fve_get_last_error_message(wchar_t* buffer, uint32_t buffer_chars);
 
-FVE_API uint32_t FveBuildH264Headers(
+FVE_API uint32_t fve_build_h264_headers(
     uint32_t width,
     uint32_t height,
-    uint32_t fpsNum,
-    uint32_t fpsDen,
-    uint32_t profileIdc,
-    uint32_t levelIdc,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    uint32_t profile_idc,
+    uint32_t level_idc,
     int32_t cabac,
-    int32_t transform8x8,
-    uint32_t log2MaxFrameNumMinus4,
-    uint32_t log2MaxPicOrderCntLsbMinus4,
+    int32_t enable_transform_block,
+    uint32_t log2_max_frame_num_minus4,
+    uint32_t log2_max_pic_order_cnt_lsb_minus4,
     uint8_t* buffer,
-    uint32_t bufferBytes);
+    uint32_t buffer_bytes);
 
 }

@@ -5,58 +5,62 @@
 #include <string>
 #include <vector>
 #include <wrl/client.h>
-#include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 
 namespace fve
 {
-    struct MfMuxerConfig
+    struct mf_muxer_config
     {
-        std::wstring outputPath;
+        std::wstring output_path;
+        std::vector<uint8_t> sps_pps_annex_b;
+        uint64_t video_bitrate = 12000000;
         uint32_t width = 0;
         uint32_t height = 0;
-        uint32_t fpsNum = 60;
-        uint32_t fpsDen = 1;
-        uint64_t videoBitrate = 12000000;
-        uint32_t profileIdc = 100;
-        uint32_t levelIdc = 42;
-        uint32_t audioSampleRate = 48000;
-        uint32_t audioChannels = 2;
-        uint32_t audioBitrate = 192000;
-        std::vector<uint8_t> spsPpsAnnexB;
+        uint32_t fps_num = 60;
+        uint32_t fps_den = 1;
+        uint32_t profile_idc = 100;
+        uint32_t level_idc = 42;
+        uint32_t audio_sample_rate = 48000;
+        uint32_t audio_channels = 2;
+        uint32_t audio_bitrate = 192000;
+        uint32_t reserved = 0;
     };
 
-    class MfMuxer
+    class mf_muxer
     {
     public:
-        MfMuxer() = default;
-        ~MfMuxer();
+        mf_muxer() = default;
+        ~mf_muxer();
 
-        MfMuxer(const MfMuxer&) = delete;
-        MfMuxer& operator=(const MfMuxer&) = delete;
+        mf_muxer(const mf_muxer&) = delete;
+        mf_muxer& operator=(const mf_muxer&) = delete;
+        mf_muxer(mf_muxer&&) = delete;
+        mf_muxer& operator=(mf_muxer&&) = delete;
 
-        HRESULT Initialize(const MfMuxerConfig& config, std::wstring& errorOut);
-        HRESULT WriteVideoFrame(const uint8_t* data, size_t size, uint64_t frameIndex, bool isIdr, std::wstring& errorOut);
-        HRESULT WriteAudioFloat(const float* samples, uint32_t sampleCount, std::wstring& errorOut);
-        HRESULT Finalize(std::wstring& errorOut);
+        HRESULT initialize(const mf_muxer_config& config, std::wstring& error_out);
+        HRESULT write_video_frame(const uint8_t* data, size_t size, uint64_t frame_index, bool is_idr, std::wstring& error_out);
+        HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out);
+        HRESULT finalize(std::wstring& error_out);
 
     private:
-        void Shutdown();
+        static constexpr uint64_t k_flag_has_audio = 1ull << 0;
+        static constexpr uint64_t k_flag_mf_started = 1ull << 1;
+        static constexpr uint64_t k_flag_finalized = 1ull << 2;
 
-        std::mutex writeMutex_;
-        Microsoft::WRL::ComPtr<IMFSinkWriter> sinkWriter_;
-        DWORD videoStreamIndex_ = 0;
-        DWORD audioStreamIndex_ = 0;
-        bool hasAudio_ = false;
-        bool mfStarted_ = false;
-        bool finalized_ = false;
-        uint32_t fpsNum_ = 60;
-        uint32_t fpsDen_ = 1;
-        uint32_t audioSampleRate_ = 48000;
-        uint32_t audioChannels_ = 2;
-        uint64_t totalAudioFrames_ = 0;
-        std::vector<uint8_t> spsPpsAnnexB_;
-        std::vector<int16_t> pcmScratch_;
+        void shutdown();
+
+        std::mutex write_mutex_;
+        Microsoft::WRL::ComPtr<IMFSinkWriter> sink_writer_;
+        std::vector<uint8_t> sps_pps_annex_b_;
+        std::vector<int16_t> pcm_scratch_;
+        uint64_t total_audio_frames_ = 0;
+        uint64_t state_flags_ = 0;
+        DWORD video_stream_index_ = 0;
+        DWORD audio_stream_index_ = 0;
+        uint32_t fps_num_ = 60;
+        uint32_t fps_den_ = 1;
+        uint32_t audio_sample_rate_ = 48000;
+        uint32_t audio_channels_ = 2;
     };
 }

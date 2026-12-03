@@ -9,10 +9,10 @@ internal readonly record struct EncodedVideoPacket(ulong FrameIndex, bool IsIdr,
 
 internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 {
-    private readonly Action<EncodedVideoPacket> onPacket;
-    private GCHandle selfHandle;
-    private nint handle;
-    private bool disposed;
+    private readonly Action<EncodedVideoPacket> _onPacket;
+    private GCHandle _selfHandle;
+    private nint _handle;
+    private bool _disposed;
 
     public byte[] SpsPps { get; }
 
@@ -20,10 +20,10 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
     public uint LevelIdc { get; }
 
-    private D3D12PacketEncoderSession(Action<EncodedVideoPacket> onPacket, VideoInfo videoInfo, nint d3d11Device)
+    private D3D12PacketEncoderSession(Action<EncodedVideoPacket> onPacket, VideoInfo videoInfo, nint device)
     {
-        this.onPacket = onPacket;
-        selfHandle = GCHandle.Alloc(this);
+        _onPacket = onPacket;
+        _selfHandle = GCHandle.Alloc(this);
         try
         {
             var fps = Math.Max(1, videoInfo.FPS);
@@ -33,6 +33,10 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
             var config = new NativeEncoderInterop.FveEncoderConfig
             {
+                TargetBitrate = targetBitrate,
+                PeakBitrate = peakBitrate,
+                D3D11Device = device,
+                OutputPath = 0,
                 Width = (uint)videoInfo.Width,
                 Height = (uint)videoInfo.Height,
                 FpsNum = (uint)fps,
@@ -40,12 +44,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                 AudioSampleRate = 0u,
                 AudioChannels = 0u,
                 AudioBitrate = 0u,
-                TargetBitrate = targetBitrate,
-                PeakBitrate = peakBitrate,
                 GopLength = gopLength,
-                Qp = 20u,
-                D3D11Device = d3d11Device,
-                OutputPath = 0,
+                Qp = 20u
             };
 
             Span<byte> headerBuf = stackalloc byte[512];
@@ -54,14 +54,14 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                 var hr = NativeEncoderInterop.FveCreateD3D12H264PacketEncoder(
                     in config,
                     &OnNativePacket,
-                    GCHandle.ToIntPtr(selfHandle),
+                    GCHandle.ToIntPtr(_selfHandle),
                     headerPtr,
                     (uint)headerBuf.Length,
                     out var headerSize,
                     out var profileIdc,
                     out var levelIdc,
-                    out handle);
-                if (hr < 0 || handle == 0)
+                    out _handle);
+                if (hr < 0 || _handle == 0)
                 {
                     var detail = NativeEncoderInterop.GetLastErrorMessage();
                     throw new InvalidOperationException(
@@ -77,63 +77,60 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         }
         catch
         {
-            if (selfHandle.IsAllocated)
-                selfHandle.Free();
+            if (_selfHandle.IsAllocated)
+                _selfHandle.Free();
             throw;
         }
     }
 
-    public static D3D12PacketEncoderSession Create(VideoInfo videoInfo, Action<EncodedVideoPacket> onPacket, nint d3d11Device = 0)
-        => new(onPacket, videoInfo, d3d11Device);
+    public static D3D12PacketEncoderSession Create(VideoInfo videoInfo, Action<EncodedVideoPacket> onPacket, nint device = 0)
+        => new(onPacket, videoInfo, device);
 
     public void BeginChunk(ulong startFrameIndex, uint idrPicId)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        var hr = NativeEncoderInterop.FveBeginChunk(handle, startFrameIndex, idrPicId);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var hr = NativeEncoderInterop.FveBeginChunk(_handle, startFrameIndex, idrPicId);
         ThrowIfFailed(hr, "D3D12チャンク開始");
     }
 
     public void EncodeGpuTexture(ID3D11Texture2D texture, bool reusePreviousInput)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        var hr = NativeEncoderInterop.FveEncodeD3D11Texture(handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
         ThrowIfFailed(hr, "D3D12フレームエンコード");
     }
 
     public void EncodeDuplicateFrame()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        var hr = NativeEncoderInterop.FveEncodeD3D11Texture(handle, 0, 1);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
         ThrowIfFailed(hr, "D3D12重複フレームエンコード");
     }
 
     public void EncodeBgraBuffer(byte[] bgraPixels, int stride, bool reusePreviousInput)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        fixed (byte* ptr = bgraPixels)
-        {
-            var hr = NativeEncoderInterop.FveEncodeBgraBuffer(handle, ptr, (uint)stride, reusePreviousInput ? 1 : 0);
-            ThrowIfFailed(hr, "D3D12バッファエンコード");
-        }
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
+        ThrowIfFailed(hr, "D3D12バッファエンコード");
     }
 
     public void FlushChunk()
     {
-        if (disposed || handle == 0)
+        if (_disposed || _handle == 0)
             return;
 
-        var hr = NativeEncoderInterop.FveFlushChunk(handle);
+        var hr = NativeEncoderInterop.FveFlushChunk(_handle);
         ThrowIfFailed(hr, "D3D12チャンクフラッシュ");
     }
 
     public void Dispose()
     {
-        if (disposed)
+        if (_disposed)
             return;
 
-        disposed = true;
-        var local = handle;
-        handle = 0;
+        _disposed = true;
+        var local = _handle;
+        _handle = 0;
         try
         {
             if (local != 0)
@@ -141,8 +138,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         }
         finally
         {
-            if (selfHandle.IsAllocated)
-                selfHandle.Free();
+            if (_selfHandle.IsAllocated)
+                _selfHandle.Free();
         }
     }
 
@@ -159,7 +156,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         var bytes = size > 0 && data is not null
             ? new ReadOnlySpan<byte>(data, (int)size).ToArray()
             : [];
-        instance.onPacket(new EncodedVideoPacket(frameIndex, isIdr != 0, bytes));
+        instance._onPacket(new EncodedVideoPacket(frameIndex, isIdr != 0, bytes));
     }
 
     private static void ThrowIfFailed(int hr, string operation)
@@ -175,13 +172,13 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     }
 }
 
-internal sealed unsafe class D3D12Mp4Muxer : IDisposable
+internal sealed class D3D12Mp4Muxer : IDisposable
 {
-    private nint handle;
-    private bool finalized;
-    private bool disposed;
+    private nint _handle;
+    private bool _finalized;
+    private bool _disposed;
 
-    private D3D12Mp4Muxer(nint handle) => this.handle = handle;
+    private D3D12Mp4Muxer(nint handle) => _handle = handle;
 
     public static D3D12Mp4Muxer Create(string outputPath, VideoInfo videoInfo, byte[] spsPps, uint profileIdc, uint levelIdc)
     {
@@ -192,6 +189,10 @@ internal sealed unsafe class D3D12Mp4Muxer : IDisposable
         {
             var config = new NativeEncoderInterop.FveEncoderConfig
             {
+                TargetBitrate = targetBitrate,
+                PeakBitrate = targetBitrate + targetBitrate / 2UL,
+                D3D11Device = 0,
+                OutputPath = pathPtr,
                 Width = (uint)videoInfo.Width,
                 Height = (uint)videoInfo.Height,
                 FpsNum = (uint)fps,
@@ -199,34 +200,25 @@ internal sealed unsafe class D3D12Mp4Muxer : IDisposable
                 AudioSampleRate = videoInfo.Hz > 0 ? (uint)videoInfo.Hz : 0u,
                 AudioChannels = videoInfo.Hz > 0 ? 2u : 0u,
                 AudioBitrate = 192_000u,
-                TargetBitrate = targetBitrate,
-                PeakBitrate = targetBitrate + targetBitrate / 2UL,
                 GopLength = (uint)Math.Clamp(fps * 2, 30, 120),
-                Qp = 20u,
-                D3D11Device = 0,
-                OutputPath = pathPtr,
+                Qp = 20u
             };
 
-            fixed (byte* spsPtr = spsPps)
-            {
-                var hr = NativeEncoderInterop.FveCreateMp4Muxer(
-                    in config,
-                    spsPtr,
-                    (uint)spsPps.Length,
-                    profileIdc,
-                    levelIdc,
-                    out var created);
-                if (hr < 0 || created == 0)
-                {
-                    var detail = NativeEncoderInterop.GetLastErrorMessage();
-                    throw new InvalidOperationException(
-                        string.IsNullOrEmpty(detail)
-                            ? $"MP4マルチプレクサの初期化に失敗しました (0x{hr:X8})"
-                            : $"MP4マルチプレクサの初期化に失敗しました: {detail}");
-                }
-
+            var hr = NativeEncoderInterop.FveCreateMp4Muxer(
+                in config,
+                spsPps,
+                (uint)spsPps.Length,
+                profileIdc,
+                levelIdc,
+                out var created);
+            if (hr >= 0 && created != 0)
                 return new D3D12Mp4Muxer(created);
-            }
+
+            var detail = NativeEncoderInterop.GetLastErrorMessage();
+            throw new InvalidOperationException(
+                string.IsNullOrEmpty(detail)
+                    ? $"MP4マルチプレクサの初期化に失敗しました (0x{hr:X8})"
+                    : $"MP4マルチプレクサの初期化に失敗しました: {detail}");
         }
         finally
         {
@@ -236,60 +228,54 @@ internal sealed unsafe class D3D12Mp4Muxer : IDisposable
 
     public void WriteVideoPacket(EncodedVideoPacket packet)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        fixed (byte* ptr = packet.Data)
-        {
-            var hr = NativeEncoderInterop.FveMuxerWriteVideoPacket(
-                handle,
-                ptr,
-                (uint)packet.Data.Length,
-                packet.FrameIndex,
-                packet.IsIdr ? 1 : 0);
-            ThrowIfFailed(hr, "MP4映像パケット書き込み");
-        }
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var hr = NativeEncoderInterop.FveMuxerWriteVideoPacket(
+            _handle,
+            packet.Data,
+            (uint)packet.Data.Length,
+            packet.FrameIndex,
+            packet.IsIdr ? 1 : 0);
+        ThrowIfFailed(hr, "MP4映像パケット書き込み");
     }
 
     public void WriteAudio(float[] samples)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (samples.Length == 0)
             return;
 
-        fixed (float* ptr = samples)
-        {
-            var hr = NativeEncoderInterop.FveMuxerWriteAudioFloat(handle, ptr, (uint)samples.Length);
-            ThrowIfFailed(hr, "MP4音声書き込み");
-        }
+        var hr = NativeEncoderInterop.FveMuxerWriteAudioFloat(_handle, samples, (uint)samples.Length);
+        ThrowIfFailed(hr, "MP4音声書き込み");
     }
 
     public void FinalizeOutput()
     {
-        if (disposed || finalized || handle == 0)
+        if (_disposed || _finalized || _handle == 0)
             return;
 
-        finalized = true;
-        var hr = NativeEncoderInterop.FveMuxerFinalize(handle);
+        _finalized = true;
+        var hr = NativeEncoderInterop.FveMuxerFinalize(_handle);
         ThrowIfFailed(hr, "MP4のファイナライズ");
     }
 
     public void Dispose()
     {
-        if (disposed)
+        if (_disposed)
             return;
 
-        disposed = true;
-        var local = handle;
-        handle = 0;
+        _disposed = true;
+        var local = _handle;
+        _handle = 0;
         if (local == 0)
             return;
 
         try
         {
-            if (!finalized)
-            {
-                finalized = true;
-                NativeEncoderInterop.FveMuxerFinalize(local);
-            }
+            if (_finalized)
+                return;
+
+            _finalized = true;
+            _ = NativeEncoderInterop.FveMuxerFinalize(local);
         }
         finally
         {

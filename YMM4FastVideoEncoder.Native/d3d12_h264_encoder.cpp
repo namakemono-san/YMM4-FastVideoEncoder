@@ -2,32 +2,31 @@
 #include "h264_headers.h"
 
 #include <algorithm>
-#include <cstring>
+#include <dxgi1_4.h>
+#include <format>
 
 namespace fve
 {
     namespace
     {
-        std::wstring FormatHr(const wchar_t* step, HRESULT hr)
+        std::wstring format_hr(const wchar_t* step, const HRESULT hr)
         {
-            wchar_t buf[256];
-            swprintf_s(buf, L"%s failed (0x%08X)", step, static_cast<unsigned int>(hr));
-            return buf;
+            return std::format(L"{} failed (0x{:08X})", step, static_cast<unsigned int>(hr));
         }
 
-        uint64_t AlignUp(uint64_t value, uint64_t alignment) noexcept
+        uint64_t align_up(const uint64_t value, const uint64_t alignment) noexcept
         {
             if (alignment <= 1)
                 return value;
-            return (value + alignment - 1) & ~(alignment - 1);
+            return value + alignment - 1 & ~(alignment - 1);
         }
 
-        uint32_t LevelEnumToIdc(D3D12_VIDEO_ENCODER_LEVELS_H264 level) noexcept
+        uint32_t level_enum_to_idc(const D3D12_VIDEO_ENCODER_LEVELS_H264 level) noexcept
         {
             switch (level)
             {
             case D3D12_VIDEO_ENCODER_LEVELS_H264_1: return 10;
-            case D3D12_VIDEO_ENCODER_LEVELS_H264_1b: return 11;
+            case D3D12_VIDEO_ENCODER_LEVELS_H264_1b:
             case D3D12_VIDEO_ENCODER_LEVELS_H264_11: return 11;
             case D3D12_VIDEO_ENCODER_LEVELS_H264_12: return 12;
             case D3D12_VIDEO_ENCODER_LEVELS_H264_13: return 13;
@@ -46,346 +45,350 @@ namespace fve
             case D3D12_VIDEO_ENCODER_LEVELS_H264_6: return 60;
             case D3D12_VIDEO_ENCODER_LEVELS_H264_61: return 61;
             case D3D12_VIDEO_ENCODER_LEVELS_H264_62: return 62;
-            default: return 42;
             }
+            return 42;
         }
 
-        uint32_t ProfileEnumToIdc(D3D12_VIDEO_ENCODER_PROFILE_H264 profile) noexcept
+        uint32_t profile_enum_to_idc(const D3D12_VIDEO_ENCODER_PROFILE_H264 profile) noexcept
         {
             switch (profile)
             {
             case D3D12_VIDEO_ENCODER_PROFILE_H264_MAIN: return 77;
             case D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH: return 100;
             case D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH_10: return 110;
-            default: return 100;
             }
+            return 100;
         }
 
-        D3D12_HEAP_PROPERTIES MakeHeapProps(D3D12_HEAP_TYPE type) noexcept
+        D3D12_HEAP_PROPERTIES make_heap_props(const D3D12_HEAP_TYPE type) noexcept
         {
-            D3D12_HEAP_PROPERTIES props{};
-            props.Type = type;
-            props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-            props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-            props.CreationNodeMask = 1;
-            props.VisibleNodeMask = 1;
-            return props;
+            return D3D12_HEAP_PROPERTIES{
+                .Type = type,
+                .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+                .CreationNodeMask = 1,
+                .VisibleNodeMask = 1
+            };
         }
 
-        D3D12_RESOURCE_DESC MakeBufferDesc(uint64_t size) noexcept
+        D3D12_RESOURCE_DESC make_buffer_desc(const uint64_t size) noexcept
         {
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Alignment = 0;
-            desc.Width = size;
-            desc.Height = 1;
-            desc.DepthOrArraySize = 1;
-            desc.MipLevels = 1;
-            desc.Format = DXGI_FORMAT_UNKNOWN;
-            desc.SampleDesc = { 1, 0 };
-            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-            return desc;
+            return D3D12_RESOURCE_DESC{
+                .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+                .Alignment = 0,
+                .Width = size,
+                .Height = 1,
+                .DepthOrArraySize = 1,
+                .MipLevels = 1,
+                .Format = DXGI_FORMAT_UNKNOWN,
+                .SampleDesc = {.Count = 1, .Quality = 0},
+                .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                .Flags = D3D12_RESOURCE_FLAG_NONE
+            };
         }
 
-        D3D12_RESOURCE_DESC MakeTexture2DDesc(
-            DXGI_FORMAT format,
-            uint32_t width,
-            uint32_t height,
-            uint16_t arraySize,
-            D3D12_RESOURCE_FLAGS flags) noexcept
+        D3D12_RESOURCE_DESC make_texture_desc(
+            const DXGI_FORMAT format,
+            const uint32_t width,
+            const uint32_t height,
+            const uint16_t array_size,
+            const D3D12_RESOURCE_FLAGS flags) noexcept
         {
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            desc.Alignment = 0;
-            desc.Width = width;
-            desc.Height = height;
-            desc.DepthOrArraySize = arraySize;
-            desc.MipLevels = 1;
-            desc.Format = format;
-            desc.SampleDesc = { 1, 0 };
-            desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-            desc.Flags = flags;
-            return desc;
+            return D3D12_RESOURCE_DESC{
+                .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                .Alignment = 0,
+                .Width = width,
+                .Height = height,
+                .DepthOrArraySize = array_size,
+                .MipLevels = 1,
+                .Format = format,
+                .SampleDesc = {.Count = 1, .Quality = 0},
+                .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                .Flags = flags
+            };
         }
 
-        D3D12_RESOURCE_BARRIER MakeTransition(
+        D3D12_RESOURCE_BARRIER make_transition(
             ID3D12Resource* resource,
-            uint32_t subresource,
-            D3D12_RESOURCE_STATES before,
-            D3D12_RESOURCE_STATES after) noexcept
+            const uint32_t subresource,
+            const D3D12_RESOURCE_STATES before,
+            const D3D12_RESOURCE_STATES after) noexcept
         {
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            barrier.Transition.pResource = resource;
-            barrier.Transition.Subresource = subresource;
-            barrier.Transition.StateBefore = before;
-            barrier.Transition.StateAfter = after;
-            return barrier;
+            return D3D12_RESOURCE_BARRIER{
+                .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                .Transition = {
+                    .pResource = resource,
+                    .Subresource = subresource,
+                    .StateBefore = before,
+                    .StateAfter = after
+                }
+            };
         }
 
-        HRESULT ResolveAdapterAndCreateD3D12(
-            ID3D11Device* d3d11Device,
-            Microsoft::WRL::ComPtr<IDXGIAdapter1>& adapterOut,
-            Microsoft::WRL::ComPtr<ID3D12Device>& deviceOut,
-            Microsoft::WRL::ComPtr<ID3D12VideoDevice3>& videoDeviceOut,
-            LUID& luidOut,
-            std::wstring& adapterNameOut,
-            std::wstring& errorOut)
+        HRESULT resolve_adapter_and_create_dx12(
+            ID3D11Device* dx11_device,
+            Microsoft::WRL::ComPtr<IDXGIAdapter1>& adapter_out,
+            Microsoft::WRL::ComPtr<ID3D12Device>& device_out,
+            Microsoft::WRL::ComPtr<ID3D12VideoDevice3>& video_device_out,
+            LUID& luid_out,
+            std::wstring& adapter_name_out,
+            std::wstring& error_out)
         {
             Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
             HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateDXGIFactory1", hr);
+                error_out = format_hr(L"CreateDXGIFactory1", hr);
                 return hr;
             }
 
-            if (d3d11Device)
+            if (dx11_device)
             {
-                Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
-                hr = d3d11Device->QueryInterface(IID_PPV_ARGS(&dxgiDevice));
+                Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+                hr = dx11_device->QueryInterface(IID_PPV_ARGS(&dxgi_device));
                 if (FAILED(hr))
                 {
-                    errorOut = FormatHr(L"ID3D11Device::QueryInterface(IDXGIDevice)", hr);
+                    error_out = format_hr(L"ID3D11Device::QueryInterface(IDXGIDevice)", hr);
                     return hr;
                 }
 
-                Microsoft::WRL::ComPtr<IDXGIAdapter> dxgiAdapter;
-                hr = dxgiDevice->GetAdapter(&dxgiAdapter);
+                Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+                hr = dxgi_device->GetAdapter(&dxgi_adapter);
                 if (FAILED(hr))
                 {
-                    errorOut = FormatHr(L"IDXGIDevice::GetAdapter", hr);
+                    error_out = format_hr(L"IDXGIDevice::GetAdapter", hr);
                     return hr;
                 }
 
                 DXGI_ADAPTER_DESC desc{};
-                hr = dxgiAdapter->GetDesc(&desc);
+                hr = dxgi_adapter->GetDesc(&desc);
                 if (FAILED(hr))
                 {
-                    errorOut = FormatHr(L"IDXGIAdapter::GetDesc", hr);
+                    error_out = format_hr(L"IDXGIAdapter::GetDesc", hr);
                     return hr;
                 }
 
-                luidOut = desc.AdapterLuid;
-                adapterNameOut = desc.Description;
-                hr = factory->EnumAdapterByLuid(luidOut, IID_PPV_ARGS(&adapterOut));
+                luid_out = desc.AdapterLuid;
+                adapter_name_out = desc.Description;
+                hr = factory->EnumAdapterByLuid(luid_out, IID_PPV_ARGS(&adapter_out));
                 if (FAILED(hr))
                 {
-                    errorOut = FormatHr(L"EnumAdapterByLuid", hr);
+                    error_out = format_hr(L"EnumAdapterByLuid", hr);
                     return hr;
                 }
             }
             else
             {
-                for (UINT i = 0; factory->EnumAdapters1(i, &adapterOut) != DXGI_ERROR_NOT_FOUND; ++i)
+                for (UINT i = 0; factory->EnumAdapters1(i, &adapter_out) != DXGI_ERROR_NOT_FOUND; ++i)
                 {
                     DXGI_ADAPTER_DESC1 desc{};
-                    if (SUCCEEDED(adapterOut->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
+                    if (SUCCEEDED(adapter_out->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
                     {
-                        luidOut = desc.AdapterLuid;
-                        adapterNameOut = desc.Description;
+                        luid_out = desc.AdapterLuid;
+                        adapter_name_out = desc.Description;
                         break;
                     }
-                    adapterOut.Reset();
+                    adapter_out.Reset();
                 }
 
-                if (!adapterOut)
+                if (!adapter_out)
                 {
-                    errorOut = L"No hardware DXGI adapter found";
+                    error_out = L"No hardware DXGI adapter found";
                     return DXGI_ERROR_NOT_FOUND;
                 }
             }
 
-            hr = D3D12CreateDevice(adapterOut.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&deviceOut));
+            hr = D3D12CreateDevice(adapter_out.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_out));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"D3D12CreateDevice", hr);
+                error_out = format_hr(L"D3D12CreateDevice", hr);
                 return hr;
             }
 
-            hr = deviceOut.As(&videoDeviceOut);
+            hr = device_out.As(&video_device_out);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"QueryInterface(ID3D12VideoDevice3)", hr);
+                error_out = format_hr(L"QueryInterface(ID3D12VideoDevice3)", hr);
                 return hr;
             }
 
             return S_OK;
         }
 
-        struct NegotiatedEncoderCaps
+        struct negotiated_encoder_caps
         {
-            D3D12_VIDEO_ENCODER_PROFILE_H264 profile = D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH;
-            D3D12_VIDEO_ENCODER_LEVELS_H264 level = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
-            D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264 codecConfig{};
-            D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_H264 gop{};
-            D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rateControlMode = D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR;
-            D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAGS rateControlFlags = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
-            bool useRateControlExt1 = false;
             D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR vbr{};
             D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR cbr{};
-            D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP cqp{};
             D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR1 vbr1{};
             D3D12_VIDEO_ENCODER_RATE_CONTROL_CBR1 cbr1{};
+            D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP cqp{};
             D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP1 cqp1{};
-            D3D12_VIDEO_ENCODER_VALIDATION_FLAGS validationFlags = D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE;
-            D3D12_VIDEO_ENCODER_SUPPORT_FLAGS supportFlags = D3D12_VIDEO_ENCODER_SUPPORT_FLAG_NONE;
-            uint32_t maxDpbCapacity = 0;
-            uint32_t maxSubregions = 1;
-            uint32_t bitstreamAlignment = 1;
-            uint32_t metadataAlignment = 1;
-            uint32_t maxMetadataSize = 0;
-            DXGI_COLOR_SPACE_TYPE nv12ColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+            D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264 codec_config{};
+            D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_H264 gop{};
+            D3D12_VIDEO_ENCODER_PROFILE_H264 profile = D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH;
+            D3D12_VIDEO_ENCODER_LEVELS_H264 level = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
+            D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rate_control_mode = D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR;
+            D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAGS rate_control_flags = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
+            D3D12_VIDEO_ENCODER_VALIDATION_FLAGS validation_flags = D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE;
+            D3D12_VIDEO_ENCODER_SUPPORT_FLAGS support_flags = D3D12_VIDEO_ENCODER_SUPPORT_FLAG_NONE;
+            DXGI_COLOR_SPACE_TYPE nv12_color_space = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+            uint32_t max_dpb_capacity = 0;
+            uint32_t max_subregions = 1;
+            uint32_t bitstream_alignment = 1;
+            uint32_t metadata_alignment = 1;
+            uint32_t max_metadata_size = 0;
+            uint32_t use_rate_control_ext1 = 0;
         };
 
-        HRESULT NegotiateCapabilities(
-            ID3D12VideoDevice3* videoDevice,
-            uint32_t width,
-            uint32_t height,
-            uint32_t fpsNum,
-            uint32_t fpsDen,
-            uint32_t gopLength,
-            uint64_t targetBitrate,
-            uint64_t peakBitrate,
-            uint32_t qp,
-            NegotiatedEncoderCaps& caps,
-            std::wstring& errorOut)
+        HRESULT negotiate_capabilities(
+            ID3D12VideoDevice3* video_device,
+            const uint32_t width,
+            const uint32_t height,
+            const uint32_t fps_num,
+            const uint32_t fps_den,
+            const uint32_t gop_length,
+            const uint64_t target_bitrate,
+            const uint64_t peak_bitrate,
+            const uint32_t qp,
+            negotiated_encoder_caps& caps,
+            std::wstring& error_out)
         {
-            D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC codecFeat{};
-            codecFeat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
-            HRESULT hr = videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC, &codecFeat, sizeof(codecFeat));
-            if (FAILED(hr) || !codecFeat.IsSupported)
+            D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC codec_feat{};
+            codec_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+            HRESULT hr = video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC, &codec_feat, sizeof(codec_feat));
+            if (FAILED(hr) || !codec_feat.IsSupported)
             {
-                errorOut = L"D3D12 H.264 video encoding is not supported";
+                error_out = L"D3D12 H.264 video encoding is not supported";
                 return FAILED(hr) ? hr : E_NOTIMPL;
             }
 
-            D3D12_VIDEO_ENCODER_PROFILE_H264 preferredProfiles[] = {
+            constexpr D3D12_VIDEO_ENCODER_PROFILE_H264 preferred_profiles[] = {
                 D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH,
                 D3D12_VIDEO_ENCODER_PROFILE_H264_MAIN
             };
 
-            bool foundProfile = false;
-            D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264 cfgSupport{};
-            D3D12_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT_H264 picSupport{};
+            bool found_profile = false;
+            D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264 cfg_support{};
+            D3D12_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT_H264 pic_support{};
 
-            for (auto candidate : preferredProfiles)
+            for (auto candidate : preferred_profiles)
             {
-                D3D12_FEATURE_DATA_VIDEO_ENCODER_INPUT_FORMAT fmtFeat{};
-                fmtFeat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
-                fmtFeat.Profile.DataSize = sizeof(candidate);
-                fmtFeat.Profile.pH264Profile = &candidate;
-                fmtFeat.Format = DXGI_FORMAT_NV12;
-                if (FAILED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_INPUT_FORMAT, &fmtFeat, sizeof(fmtFeat))) || !fmtFeat.IsSupported)
+                D3D12_FEATURE_DATA_VIDEO_ENCODER_INPUT_FORMAT fmt_feat{};
+                fmt_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+                fmt_feat.Profile.DataSize = sizeof(candidate);
+                fmt_feat.Profile.pH264Profile = &candidate;
+                fmt_feat.Format = DXGI_FORMAT_NV12;
+                if (FAILED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_INPUT_FORMAT, &fmt_feat, sizeof(fmt_feat))) || !fmt_feat.IsSupported)
                     continue;
 
-                D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT cfgFeat{};
-                cfgFeat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
-                cfgFeat.Profile.DataSize = sizeof(candidate);
-                cfgFeat.Profile.pH264Profile = &candidate;
-                cfgFeat.CodecSupportLimits.DataSize = sizeof(cfgSupport);
-                cfgFeat.CodecSupportLimits.pH264Support = &cfgSupport;
-                if (FAILED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT, &cfgFeat, sizeof(cfgFeat))) || !cfgFeat.IsSupported)
+                D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT cfg_feat{};
+                cfg_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+                cfg_feat.Profile.DataSize = sizeof(candidate);
+                cfg_feat.Profile.pH264Profile = &candidate;
+                cfg_feat.CodecSupportLimits.DataSize = sizeof(cfg_support);
+                cfg_feat.CodecSupportLimits.pH264Support = &cfg_support;
+                if (FAILED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT, &cfg_feat, sizeof(cfg_feat))) || !cfg_feat.IsSupported)
                     continue;
 
-                D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT picFeat{};
-                picFeat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
-                picFeat.Profile.DataSize = sizeof(candidate);
-                picFeat.Profile.pH264Profile = &candidate;
-                picFeat.PictureSupport.DataSize = sizeof(picSupport);
-                picFeat.PictureSupport.pH264Support = &picSupport;
-                if (FAILED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT, &picFeat, sizeof(picFeat))) || !picFeat.IsSupported)
+                D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT pic_feat{};
+                pic_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+                pic_feat.Profile.DataSize = sizeof(candidate);
+                pic_feat.Profile.pH264Profile = &candidate;
+                pic_feat.PictureSupport.DataSize = sizeof(pic_support);
+                pic_feat.PictureSupport.pH264Support = &pic_support;
+                if (FAILED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT, &pic_feat, sizeof(pic_feat))) || !pic_feat.IsSupported)
                     continue;
 
-                if (picSupport.MaxDPBCapacity < 2 || picSupport.MaxL0ReferencesForP < 1)
+                if (pic_support.MaxDPBCapacity < 2 || pic_support.MaxL0ReferencesForP < 1)
                     continue;
 
                 caps.profile = candidate;
-                caps.maxDpbCapacity = picSupport.MaxDPBCapacity;
-                foundProfile = true;
+                caps.max_dpb_capacity = pic_support.MaxDPBCapacity;
+                found_profile = true;
                 break;
             }
 
-            if (!foundProfile)
+            if (!found_profile)
             {
-                errorOut = L"No supported D3D12 H.264 High/Main NV12 profile found";
+                error_out = L"No supported D3D12 H.264 High/Main NV12 profile found";
                 return E_NOTIMPL;
             }
 
-            caps.codecConfig = {};
-            if ((cfgSupport.SupportFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264_FLAG_CABAC_ENCODING_SUPPORT) != 0)
-                caps.codecConfig.ConfigurationFlags |= D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_ENABLE_CABAC_ENCODING;
+            caps.codec_config = {};
+            if ((cfg_support.SupportFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264_FLAG_CABAC_ENCODING_SUPPORT) != 0)
+                caps.codec_config.ConfigurationFlags |= D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_ENABLE_CABAC_ENCODING;
             if (caps.profile == D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH &&
-                (cfgSupport.SupportFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264_FLAG_ADAPTIVE_8x8_TRANSFORM_ENCODING_SUPPORT) != 0)
+                (cfg_support.SupportFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_H264_FLAG_ADAPTIVE_8x8_TRANSFORM_ENCODING_SUPPORT) != 0)
             {
-                caps.codecConfig.ConfigurationFlags |= D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM;
+                caps.codec_config.ConfigurationFlags |= D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM;
             }
-            caps.codecConfig.DirectModeConfig = D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_DIRECT_MODES_DISABLED;
-            caps.codecConfig.DisableDeblockingFilterConfig =
+            caps.codec_config.DirectModeConfig = D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_DIRECT_MODES_DISABLED;
+            caps.codec_config.DisableDeblockingFilterConfig =
                 D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_0_ALL_LUMA_CHROMA_SLICE_BLOCK_EDGES_ALWAYS_FILTERED;
 
-            caps.gop = {};
-            caps.gop.GOPLength = std::clamp<uint32_t>(gopLength > 0 ? gopLength : 120u, 1u, 120u);
-            caps.gop.PPicturePeriod = 1;
-            caps.gop.pic_order_cnt_type = 0;
-            caps.gop.log2_max_frame_num_minus4 = 4;
-            caps.gop.log2_max_pic_order_cnt_lsb_minus4 = 4;
+            caps.gop = {
+                .GOPLength = std::clamp(gop_length > 0 ? gop_length : 120u, 1u, 120u),
+                .PPicturePeriod = 1,
+                .pic_order_cnt_type = 0,
+                .log2_max_frame_num_minus4 = 4,
+                .log2_max_pic_order_cnt_lsb_minus4 = 4
+            };
 
-            const uint64_t avgBitrate = targetBitrate > 0 ? targetBitrate : 12000000ull;
-            const uint64_t maxBitrate = peakBitrate >= avgBitrate ? peakBitrate : (avgBitrate * 3ull / 2ull);
-            const uint32_t safeQp = std::clamp<uint32_t>(qp > 0 ? qp : 20u, 10u, 45u);
+            const uint64_t avg_bitrate = target_bitrate > 0 ? target_bitrate : 12000000ull;
+            const uint64_t max_bitrate = peak_bitrate >= avg_bitrate ? peak_bitrate : avg_bitrate * 3ull / 2ull;
+            const uint32_t safe_qp = std::clamp(qp > 0 ? qp : 20u, 10u, 45u);
 
             caps.vbr = {};
-            caps.vbr.TargetAvgBitRate = avgBitrate;
-            caps.vbr.PeakBitRate = maxBitrate;
+            caps.vbr.TargetAvgBitRate = avg_bitrate;
+            caps.vbr.PeakBitRate = max_bitrate;
 
             caps.cbr = {};
-            caps.cbr.TargetBitRate = avgBitrate;
+            caps.cbr.TargetBitRate = avg_bitrate;
 
-            caps.cqp = {};
-            caps.cqp.ConstantQP_FullIntracodedFrame = safeQp;
-            caps.cqp.ConstantQP_InterPredictedFrame_PrevRefOnly = std::min<uint32_t>(safeQp + 2u, 51u);
-            caps.cqp.ConstantQP_InterPredictedFrame_BiDirectionalRef = std::min<uint32_t>(safeQp + 4u, 51u);
+            caps.cqp = {
+                .ConstantQP_FullIntracodedFrame = safe_qp,
+                .ConstantQP_InterPredictedFrame_PrevRefOnly = std::min(safe_qp + 2u, 51u),
+                .ConstantQP_InterPredictedFrame_BiDirectionalRef = std::min(safe_qp + 4u, 51u)
+            };
 
-            const D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rcCandidates[] = {
+            constexpr D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rc_candidates[] = {
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR,
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR,
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CQP
             };
 
-            const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC resDesc{ width, height };
-            bool supportOk = false;
+            const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = width, .Height = height };
+            bool support_ok = false;
 
-            for (auto rcMode : rcCandidates)
+            for (const auto rc_mode : rc_candidates)
             {
-                D3D12_FEATURE_DATA_VIDEO_ENCODER_RATE_CONTROL_MODE rcFeat{};
-                rcFeat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
-                rcFeat.RateControlMode = rcMode;
-                if (FAILED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_RATE_CONTROL_MODE, &rcFeat, sizeof(rcFeat))) || !rcFeat.IsSupported)
+                D3D12_FEATURE_DATA_VIDEO_ENCODER_RATE_CONTROL_MODE rc_feat{};
+                rc_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+                rc_feat.RateControlMode = rc_mode;
+                if (FAILED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_RATE_CONTROL_MODE, &rc_feat, sizeof(rc_feat))) || !rc_feat.IsSupported)
                     continue;
 
-                D3D12_VIDEO_ENCODER_PROFILE_H264 suggestedProfile = caps.profile;
-                D3D12_VIDEO_ENCODER_LEVELS_H264 suggestedLevel = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
-                D3D12_FEATURE_DATA_VIDEO_ENCODER_RESOLUTION_SUPPORT_LIMITS resLimits{};
+                D3D12_VIDEO_ENCODER_PROFILE_H264 suggested_profile = caps.profile;
+                D3D12_VIDEO_ENCODER_LEVELS_H264 suggested_level = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
+                D3D12_FEATURE_DATA_VIDEO_ENCODER_RESOLUTION_SUPPORT_LIMITS res_limits{};
 
                 D3D12_FEATURE_DATA_VIDEO_ENCODER_SUPPORT support{};
                 support.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
                 support.InputFormat = DXGI_FORMAT_NV12;
-                support.CodecConfiguration.DataSize = sizeof(caps.codecConfig);
-                support.CodecConfiguration.pH264Config = &caps.codecConfig;
+                support.CodecConfiguration.DataSize = sizeof(caps.codec_config);
+                support.CodecConfiguration.pH264Config = &caps.codec_config;
                 support.CodecGopSequence.DataSize = sizeof(caps.gop);
                 support.CodecGopSequence.pH264GroupOfPictures = &caps.gop;
-                support.RateControl.Mode = rcMode;
+                support.RateControl.Mode = rc_mode;
                 support.RateControl.Flags = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
-                support.RateControl.TargetFrameRate = { fpsNum, fpsDen };
-                if (rcMode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
+                support.RateControl.TargetFrameRate = { .Numerator = fps_num, .Denominator = fps_den };
+                if (rc_mode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
                 {
                     support.RateControl.ConfigParams.DataSize = sizeof(caps.vbr);
                     support.RateControl.ConfigParams.pConfiguration_VBR = &caps.vbr;
                 }
-                else if (rcMode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
+                else if (rc_mode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
                 {
                     support.RateControl.ConfigParams.DataSize = sizeof(caps.cbr);
                     support.RateControl.ConfigParams.pConfiguration_CBR = &caps.cbr;
@@ -399,33 +402,33 @@ namespace fve
                 support.IntraRefresh = D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE;
                 support.SubregionFrameEncoding = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
                 support.ResolutionsListCount = 1;
-                support.pResolutionList = &resDesc;
-                support.MaxReferenceFramesInDPB = D3D12H264Encoder::kDpbCount;
-                support.SuggestedProfile.DataSize = sizeof(suggestedProfile);
-                support.SuggestedProfile.pH264Profile = &suggestedProfile;
-                support.SuggestedLevel.DataSize = sizeof(suggestedLevel);
-                support.SuggestedLevel.pH264LevelSetting = &suggestedLevel;
-                support.pResolutionDependentSupport = &resLimits;
+                support.pResolutionList = &res_desc;
+                support.MaxReferenceFramesInDPB = dx12_h264_encoder::k_dpb_count;
+                support.SuggestedProfile.DataSize = sizeof(suggested_profile);
+                support.SuggestedProfile.pH264Profile = &suggested_profile;
+                support.SuggestedLevel.DataSize = sizeof(suggested_level);
+                support.SuggestedLevel.pH264LevelSetting = &suggested_level;
+                support.pResolutionDependentSupport = &res_limits;
 
-                hr = videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_SUPPORT, &support, sizeof(support));
-                caps.validationFlags = support.ValidationFlags;
-                caps.supportFlags = support.SupportFlags;
+                hr = video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_SUPPORT, &support, sizeof(support));
+                caps.validation_flags = support.ValidationFlags;
+                caps.support_flags = support.SupportFlags;
 
                 if (SUCCEEDED(hr) &&
                     (support.SupportFlags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_GENERAL_SUPPORT_OK) != 0 &&
                     support.ValidationFlags == D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE)
                 {
-                    caps.rateControlMode = rcMode;
-                    caps.rateControlFlags = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
-                    caps.useRateControlExt1 = false;
-                    caps.profile = suggestedProfile;
-                    caps.level = suggestedLevel;
-                    caps.maxSubregions = std::max<uint32_t>(1u, resLimits.MaxSubregionsNumber);
+                    caps.rate_control_mode = rc_mode;
+                    caps.rate_control_flags = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
+                    caps.use_rate_control_ext1 = 0;
+                    caps.profile = suggested_profile;
+                    caps.level = suggested_level;
+                    caps.max_subregions = std::max(1u, res_limits.MaxSubregionsNumber);
 
-                    const auto needFlags =
+                    constexpr auto need_flags =
                         D3D12_VIDEO_ENCODER_SUPPORT_FLAG_RATE_CONTROL_EXTENSION1_SUPPORT |
                         D3D12_VIDEO_ENCODER_SUPPORT_FLAG_RATE_CONTROL_QUALITY_VS_SPEED_AVAILABLE;
-                    if ((support.SupportFlags & needFlags) == needFlags)
+                    if ((support.SupportFlags & need_flags) == need_flags)
                     {
                         caps.vbr1 = {};
                         caps.vbr1.TargetAvgBitRate = caps.vbr.TargetAvgBitRate;
@@ -436,31 +439,32 @@ namespace fve
                         caps.cbr1.TargetBitRate = caps.cbr.TargetBitRate;
                         caps.cbr1.QualityVsSpeed = 0;
 
-                        caps.cqp1 = {};
-                        caps.cqp1.ConstantQP_FullIntracodedFrame = caps.cqp.ConstantQP_FullIntracodedFrame;
-                        caps.cqp1.ConstantQP_InterPredictedFrame_PrevRefOnly = caps.cqp.ConstantQP_InterPredictedFrame_PrevRefOnly;
-                        caps.cqp1.ConstantQP_InterPredictedFrame_BiDirectionalRef = caps.cqp.ConstantQP_InterPredictedFrame_BiDirectionalRef;
-                        caps.cqp1.QualityVsSpeed = 0;
+                        caps.cqp1 = {
+                            .ConstantQP_FullIntracodedFrame = caps.cqp.ConstantQP_FullIntracodedFrame,
+                            .ConstantQP_InterPredictedFrame_PrevRefOnly = caps.cqp.ConstantQP_InterPredictedFrame_PrevRefOnly,
+                            .ConstantQP_InterPredictedFrame_BiDirectionalRef = caps.cqp.ConstantQP_InterPredictedFrame_BiDirectionalRef,
+                            .QualityVsSpeed = 0
+                        };
 
-                        D3D12_VIDEO_ENCODER_PROFILE_H264 s1Profile = caps.profile;
-                        D3D12_VIDEO_ENCODER_LEVELS_H264 s1Level = caps.level;
-                        D3D12_FEATURE_DATA_VIDEO_ENCODER_RESOLUTION_SUPPORT_LIMITS s1Limits{};
+                        D3D12_VIDEO_ENCODER_PROFILE_H264 s1_profile = caps.profile;
+                        D3D12_VIDEO_ENCODER_LEVELS_H264 s1_level = caps.level;
+                        D3D12_FEATURE_DATA_VIDEO_ENCODER_RESOLUTION_SUPPORT_LIMITS s1_limits{};
                         D3D12_FEATURE_DATA_VIDEO_ENCODER_SUPPORT1 support1{};
                         support1.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
                         support1.InputFormat = DXGI_FORMAT_NV12;
                         support1.CodecConfiguration = support.CodecConfiguration;
                         support1.CodecGopSequence = support.CodecGopSequence;
-                        support1.RateControl.Mode = rcMode;
+                        support1.RateControl.Mode = rc_mode;
                         support1.RateControl.Flags =
                             D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_ENABLE_EXTENSION1_SUPPORT |
                             D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_ENABLE_QUALITY_VS_SPEED;
-                        support1.RateControl.TargetFrameRate = { fpsNum, fpsDen };
-                        if (rcMode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
+                        support1.RateControl.TargetFrameRate = { .Numerator = fps_num, .Denominator = fps_den };
+                        if (rc_mode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
                         {
                             support1.RateControl.ConfigParams.DataSize = sizeof(caps.vbr1);
                             support1.RateControl.ConfigParams.pConfiguration_VBR1 = &caps.vbr1;
                         }
-                        else if (rcMode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
+                        else if (rc_mode == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
                         {
                             support1.RateControl.ConfigParams.DataSize = sizeof(caps.cbr1);
                             support1.RateControl.ConfigParams.pConfiguration_CBR1 = &caps.cbr1;
@@ -473,40 +477,37 @@ namespace fve
                         support1.IntraRefresh = D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE;
                         support1.SubregionFrameEncoding = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
                         support1.ResolutionsListCount = 1;
-                        support1.pResolutionList = &resDesc;
-                        support1.MaxReferenceFramesInDPB = D3D12H264Encoder::kDpbCount;
-                        support1.SuggestedProfile.DataSize = sizeof(s1Profile);
-                        support1.SuggestedProfile.pH264Profile = &s1Profile;
-                        support1.SuggestedLevel.DataSize = sizeof(s1Level);
-                        support1.SuggestedLevel.pH264LevelSetting = &s1Level;
-                        support1.pResolutionDependentSupport = &s1Limits;
+                        support1.pResolutionList = &res_desc;
+                        support1.MaxReferenceFramesInDPB = dx12_h264_encoder::k_dpb_count;
+                        support1.SuggestedProfile.DataSize = sizeof(s1_profile);
+                        support1.SuggestedProfile.pH264Profile = &s1_profile;
+                        support1.SuggestedLevel.DataSize = sizeof(s1_level);
+                        support1.SuggestedLevel.pH264LevelSetting = &s1_level;
+                        support1.pResolutionDependentSupport = &s1_limits;
 
-                        if (SUCCEEDED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_SUPPORT1, &support1, sizeof(support1))) &&
+                        if (SUCCEEDED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_SUPPORT1, &support1, sizeof(support1))) &&
                             (support1.SupportFlags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_GENERAL_SUPPORT_OK) != 0 &&
                             support1.ValidationFlags == D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE)
                         {
-                            caps.rateControlFlags = support1.RateControl.Flags;
-                            caps.useRateControlExt1 = true;
-                            caps.profile = s1Profile;
-                            caps.level = s1Level;
-                            caps.maxSubregions = std::max<uint32_t>(1u, s1Limits.MaxSubregionsNumber);
+                            caps.rate_control_flags = support1.RateControl.Flags;
+                            caps.use_rate_control_ext1 = 1;
+                            caps.profile = s1_profile;
+                            caps.level = s1_level;
+                            caps.max_subregions = std::max(1u, s1_limits.MaxSubregionsNumber);
                         }
                     }
 
-                    supportOk = true;
+                    support_ok = true;
                     break;
                 }
             }
 
-            if (!supportOk)
+            if (!support_ok)
             {
-                wchar_t buf[256];
-                swprintf_s(
-                    buf,
-                    L"D3D12 H.264 encoder config rejected (validation=0x%08X support=0x%08X)",
-                    static_cast<unsigned int>(caps.validationFlags),
-                    static_cast<unsigned int>(caps.supportFlags));
-                errorOut = buf;
+                error_out = std::format(
+                    L"D3D12 H.264 encoder config rejected (validation=0x{:08X} support=0x{:08X})",
+                    static_cast<unsigned int>(caps.validation_flags),
+                    static_cast<unsigned int>(caps.support_flags));
                 return E_NOTIMPL;
             }
 
@@ -515,50 +516,51 @@ namespace fve
             req.Profile.DataSize = sizeof(caps.profile);
             req.Profile.pH264Profile = &caps.profile;
             req.InputFormat = DXGI_FORMAT_NV12;
-            req.PictureTargetResolution = resDesc;
-            hr = videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_RESOURCE_REQUIREMENTS, &req, sizeof(req));
+            req.PictureTargetResolution = res_desc;
+            hr = video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_RESOURCE_REQUIREMENTS, &req, sizeof(req));
             if (FAILED(hr) || !req.IsSupported)
             {
-                errorOut = FormatHr(L"CheckFeatureSupport(RESOURCE_REQUIREMENTS)", FAILED(hr) ? hr : E_NOTIMPL);
-                return FAILED(hr) ? hr : E_NOTIMPL;
+                const HRESULT fail_hr = FAILED(hr) ? hr : E_NOTIMPL;
+                error_out = format_hr(L"CheckFeatureSupport(RESOURCE_REQUIREMENTS)", fail_hr);
+                return fail_hr;
             }
 
-            caps.bitstreamAlignment = std::max<uint32_t>(1u, req.CompressedBitstreamBufferAccessAlignment);
-            caps.metadataAlignment = std::max<uint32_t>(1u, req.EncoderMetadataBufferAccessAlignment);
-            caps.maxMetadataSize = std::max<uint32_t>(4096u, req.MaxEncoderOutputMetadataBufferSize);
+            caps.bitstream_alignment = std::max(1u, req.CompressedBitstreamBufferAccessAlignment);
+            caps.metadata_alignment = std::max(1u, req.EncoderMetadataBufferAccessAlignment);
+            caps.max_metadata_size = std::max(4096u, req.MaxEncoderOutputMetadataBufferSize);
 
-            const DXGI_COLOR_SPACE_TYPE csCandidates[] = {
+            constexpr DXGI_COLOR_SPACE_TYPE cs_candidates[] = {
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
             };
 
-            bool vpSupported = false;
-            for (auto outCs : csCandidates)
+            bool vp_supported = false;
+            for (const auto out_cs : cs_candidates)
             {
-                D3D12_FEATURE_DATA_VIDEO_PROCESS_SUPPORT vpFeat{};
-                vpFeat.InputSample.Width = width;
-                vpFeat.InputSample.Height = height;
-                vpFeat.InputSample.Format.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                vpFeat.InputSample.Format.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-                vpFeat.InputFieldType = D3D12_VIDEO_FIELD_TYPE_NONE;
-                vpFeat.InputStereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
-                vpFeat.InputFrameRate = { fpsNum, fpsDen };
-                vpFeat.OutputFormat.Format = DXGI_FORMAT_NV12;
-                vpFeat.OutputFormat.ColorSpace = outCs;
-                vpFeat.OutputStereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
-                vpFeat.OutputFrameRate = { fpsNum, fpsDen };
+                D3D12_FEATURE_DATA_VIDEO_PROCESS_SUPPORT vp_feat{};
+                vp_feat.InputSample.Width = width;
+                vp_feat.InputSample.Height = height;
+                vp_feat.InputSample.Format.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                vp_feat.InputSample.Format.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+                vp_feat.InputFieldType = D3D12_VIDEO_FIELD_TYPE_NONE;
+                vp_feat.InputStereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
+                vp_feat.InputFrameRate = { .Numerator = fps_num, .Denominator = fps_den };
+                vp_feat.OutputFormat.Format = DXGI_FORMAT_NV12;
+                vp_feat.OutputFormat.ColorSpace = out_cs;
+                vp_feat.OutputStereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
+                vp_feat.OutputFrameRate = { .Numerator = fps_num, .Denominator = fps_den };
 
-                if (SUCCEEDED(videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_PROCESS_SUPPORT, &vpFeat, sizeof(vpFeat))) &&
-                    (vpFeat.SupportFlags & D3D12_VIDEO_PROCESS_SUPPORT_FLAG_SUPPORTED) != 0)
+                if (SUCCEEDED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_PROCESS_SUPPORT, &vp_feat, sizeof(vp_feat))) &&
+                    (vp_feat.SupportFlags & D3D12_VIDEO_PROCESS_SUPPORT_FLAG_SUPPORTED) != 0)
                 {
-                    caps.nv12ColorSpace = outCs;
-                    vpSupported = true;
+                    caps.nv12_color_space = out_cs;
+                    vp_supported = true;
                     break;
                 }
             }
 
-            if (!vpSupported)
+            if (!vp_supported)
             {
-                errorOut = L"D3D12 VideoProcessor BGRA8->NV12 BT.709 conversion is not supported";
+                error_out = L"D3D12 VideoProcessor BGRA8->NV12 BT.709 conversion is not supported";
                 return E_NOTIMPL;
             }
 
@@ -566,487 +568,513 @@ namespace fve
         }
     }
 
-    HRESULT ProbeD3D12H264Support(
-        ID3D11Device* d3d11Device,
-        uint32_t width,
-        uint32_t height,
-        uint32_t fpsNum,
-        uint32_t fpsDen,
-        FveProbeResult& result,
-        std::wstring& errorOut)
+    HRESULT probe_dx12_h264_support(
+        ID3D11Device* dx11_device,
+        const uint32_t width,
+        const uint32_t height,
+        const uint32_t fps_num,
+        const uint32_t fps_den,
+        fve_probe_result& result,
+        std::wstring& error_out)
     {
         result = {};
         if (width == 0 || height == 0 || (width & 1u) != 0 || (height & 1u) != 0)
         {
-            errorOut = L"Width and height must be positive even numbers";
+            error_out = L"Width and height must be positive even numbers";
             result.hresult = E_INVALIDARG;
             return E_INVALIDARG;
         }
 
         Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
         Microsoft::WRL::ComPtr<ID3D12Device> device;
-        Microsoft::WRL::ComPtr<ID3D12VideoDevice3> videoDevice;
+        Microsoft::WRL::ComPtr<ID3D12VideoDevice3> video_device;
         LUID luid{};
-        std::wstring adapterName;
-        HRESULT hr = ResolveAdapterAndCreateD3D12(d3d11Device, adapter, device, videoDevice, luid, adapterName, errorOut);
+        std::wstring adapter_name;
+        HRESULT hr = resolve_adapter_and_create_dx12(dx11_device, adapter, device, video_device, luid, adapter_name, error_out);
         if (FAILED(hr))
         {
             result.hresult = hr;
             return hr;
         }
 
-        wcsncpy_s(result.adapterName, adapterName.c_str(), _TRUNCATE);
+        const size_t copy_len = std::min(adapter_name.size(), std::size(result.adapter_name) - 1);
+        if (copy_len > 0)
+            std::wmemcpy(result.adapter_name, adapter_name.data(), copy_len);
+        result.adapter_name[copy_len] = L'\0';
 
-        const uint32_t safeFpsNum = fpsNum > 0 ? fpsNum : 60u;
-        const uint32_t safeFpsDen = fpsDen > 0 ? fpsDen : 1u;
-        const uint32_t gopLength = std::clamp<uint32_t>((safeFpsNum / safeFpsDen) * 2u, 30u, 120u);
+        const uint32_t safe_fps_num = fps_num > 0 ? fps_num : 60u;
+        const uint32_t safe_fps_den = fps_den > 0 ? fps_den : 1u;
+        const uint32_t gop_length = std::clamp(safe_fps_num / safe_fps_den * 2u, 30u, 120u);
 
-        NegotiatedEncoderCaps caps{};
-        hr = NegotiateCapabilities(videoDevice.Get(), width, height, safeFpsNum, safeFpsDen, gopLength, 12000000ull, 18000000ull, 20u, caps, errorOut);
+        negotiated_encoder_caps caps{};
+        hr = negotiate_capabilities(video_device.Get(), width, height, safe_fps_num, safe_fps_den, gop_length, 12000000ull, 18000000ull, 20u, caps, error_out);
         result.hresult = hr;
-        result.validationFlags = static_cast<uint32_t>(caps.validationFlags);
-        result.supportFlags = static_cast<uint32_t>(caps.supportFlags);
-        result.maxDpbCapacity = caps.maxDpbCapacity;
+        result.validation_flags = static_cast<uint32_t>(caps.validation_flags);
+        result.support_flags = static_cast<uint32_t>(caps.support_flags);
+        result.max_dpb_capacity = caps.max_dpb_capacity;
         result.supported = SUCCEEDED(hr) ? 1 : 0;
         return hr;
     }
 
-    D3D12H264Encoder::~D3D12H264Encoder()
+    dx12_h264_encoder::~dx12_h264_encoder()
     {
-        Cleanup();
+        cleanup();
     }
 
-    HRESULT D3D12H264Encoder::Initialize(const FveEncoderConfig& config, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::initialize(const fve_encoder_config& config, std::wstring& error_out)
     {
-        if (!config.outputPath || config.outputPath[0] == L'\0')
+        if (!config.output_path || config.output_path[0] == L'\0')
         {
-            errorOut = L"Output path is required";
+            error_out = L"Output path is required";
             return E_INVALIDARG;
         }
 
-        std::vector<uint8_t> spsPps;
-        uint32_t profileIdc = 100;
-        uint32_t levelIdc = 42;
-        HRESULT hr = InitializeCore(config, spsPps, profileIdc, levelIdc, errorOut);
-        if (FAILED(hr))
+        std::vector<uint8_t> sps_pps;
+        uint32_t profile_idc = 100;
+        uint32_t level_idc = 42;
+        if (const HRESULT hr = initialize_core(config, sps_pps, profile_idc, level_idc, error_out); FAILED(hr))
             return hr;
 
-        MfMuxerConfig muxConfig{};
-        muxConfig.outputPath = config.outputPath;
-        muxConfig.width = width_;
-        muxConfig.height = height_;
-        muxConfig.fpsNum = fpsNum_;
-        muxConfig.fpsDen = fpsDen_;
-        muxConfig.videoBitrate = rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR ? cbrConfig_.TargetBitRate : vbrConfig_.TargetAvgBitRate;
-        muxConfig.profileIdc = profileIdc;
-        muxConfig.levelIdc = levelIdc;
-        muxConfig.audioSampleRate = config.audioSampleRate;
-        muxConfig.audioChannels = config.audioChannels;
-        muxConfig.audioBitrate = config.audioBitrate;
-        muxConfig.spsPpsAnnexB = std::move(spsPps);
+        const mf_muxer_config mux_config{
+            .output_path = config.output_path,
+            .sps_pps_annex_b = std::move(sps_pps),
+            .video_bitrate = rate_control_mode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR ? cbr_config_.TargetBitRate : vbr_config_.TargetAvgBitRate,
+            .width = width_,
+            .height = height_,
+            .fps_num = fps_num_,
+            .fps_den = fps_den_,
+            .profile_idc = profile_idc,
+            .level_idc = level_idc,
+            .audio_sample_rate = config.audio_sample_rate,
+            .audio_channels = config.audio_channels,
+            .audio_bitrate = config.audio_bitrate,
+            .reserved = 0
+        };
 
-        return muxer_.Initialize(muxConfig, errorOut);
+        return muxer_.initialize(mux_config, error_out);
     }
 
-    HRESULT D3D12H264Encoder::InitializePacketMode(
-        const FveEncoderConfig& config,
-        FvePacketCallback callback,
-        void* userData,
-        std::vector<uint8_t>& outSpsPps,
-        uint32_t& outProfileIdc,
-        uint32_t& outLevelIdc,
-        std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::initialize_packet_mode(
+        const fve_encoder_config& config,
+        const fve_packet_callback callback,
+        void* user_data,
+        std::vector<uint8_t>& out_sps_pps,
+        uint32_t& out_profile_idc,
+        uint32_t& out_level_idc,
+        std::wstring& error_out)
     {
         if (!callback)
         {
-            errorOut = L"Packet callback is required";
+            error_out = L"Packet callback is required";
             return E_INVALIDARG;
         }
 
-        packetCallback_ = callback;
-        packetUserData_ = userData;
-        return InitializeCore(config, outSpsPps, outProfileIdc, outLevelIdc, errorOut);
+        packet_callback_ = callback;
+        packet_user_data_ = user_data;
+        return initialize_core(config, out_sps_pps, out_profile_idc, out_level_idc, error_out);
     }
 
-    HRESULT D3D12H264Encoder::InitializeCore(
-        const FveEncoderConfig& config,
-        std::vector<uint8_t>& outSpsPps,
-        uint32_t& outProfileIdc,
-        uint32_t& outLevelIdc,
-        std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::initialize_core(
+        const fve_encoder_config& config,
+        std::vector<uint8_t>& out_sps_pps,
+        uint32_t& out_profile_idc,
+        uint32_t& out_level_idc,
+        std::wstring& error_out)
     {
         if (config.width == 0 || config.height == 0 || (config.width & 1u) != 0 || (config.height & 1u) != 0)
         {
-            errorOut = L"Width and height must be positive even numbers";
+            error_out = L"Width and height must be positive even numbers";
             return E_INVALIDARG;
         }
 
         width_ = config.width;
         height_ = config.height;
-        fpsNum_ = config.fpsNum > 0 ? config.fpsNum : 60u;
-        fpsDen_ = config.fpsDen > 0 ? config.fpsDen : 1u;
-        gopLength_ = std::clamp<uint32_t>(config.gopLength > 0 ? config.gopLength : (fpsNum_ / fpsDen_) * 2u, 1u, 120u);
+        fps_num_ = config.fps_num > 0 ? config.fps_num : 60u;
+        fps_den_ = config.fps_den > 0 ? config.fps_den : 1u;
+        gop_length_ = std::clamp(config.gop_length > 0 ? config.gop_length : fps_num_ / fps_den_ * 2u, 1u, 120u);
 
         Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        std::wstring adapterName;
-        auto* initD3D11 = static_cast<ID3D11Device*>(config.d3d11Device);
-        HRESULT hr = ResolveAdapterAndCreateD3D12(initD3D11, adapter, device_, videoDevice_, adapterLuid_, adapterName, errorOut);
+        std::wstring adapter_name;
+        auto* init_dx11 = static_cast<ID3D11Device*>(config.dx11_device);
+        HRESULT hr = resolve_adapter_and_create_dx12(init_dx11, adapter, device_, video_device_, adapter_luid_, adapter_name, error_out);
         if (FAILED(hr))
             return hr;
 
-        NegotiatedEncoderCaps caps{};
-        hr = NegotiateCapabilities(
-            videoDevice_.Get(),
+        negotiated_encoder_caps caps{};
+        hr = negotiate_capabilities(
+            video_device_.Get(),
             width_,
             height_,
-            fpsNum_,
-            fpsDen_,
-            gopLength_,
-            config.targetBitrate,
-            config.peakBitrate,
+            fps_num_,
+            fps_den_,
+            gop_length_,
+            config.target_bitrate,
+            config.peak_bitrate,
             config.qp,
             caps,
-            errorOut);
+            error_out);
         if (FAILED(hr))
             return hr;
 
-        h264Profile_ = caps.profile;
-        h264Level_ = caps.level;
-        h264Config_ = caps.codecConfig;
-        h264Gop_ = caps.gop;
-        rateControlMode_ = caps.rateControlMode;
-        rateControlFlags_ = caps.rateControlFlags;
-        useRateControlExt1_ = caps.useRateControlExt1;
-        vbrConfig_ = caps.vbr;
-        cbrConfig_ = caps.cbr;
-        cqpConfig_ = caps.cqp;
-        vbr1Config_ = caps.vbr1;
-        cbr1Config_ = caps.cbr1;
-        cqp1Config_ = caps.cqp1;
-        nv12ColorSpace_ = caps.nv12ColorSpace;
-        maxSubregions_ = caps.maxSubregions;
-        requireTextureArrays_ = (caps.supportFlags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_RECONSTRUCTED_FRAMES_REQUIRE_TEXTURE_ARRAYS) != 0;
+        h264_profile_ = caps.profile;
+        h264_level_ = caps.level;
+        h264_config_ = caps.codec_config;
+        h264_gop_ = caps.gop;
+        rate_control_mode_ = caps.rate_control_mode;
+        rate_control_flags_ = caps.rate_control_flags;
+        use_rate_control_ext1_ = caps.use_rate_control_ext1 != 0;
+        vbr_config_ = caps.vbr;
+        cbr_config_ = caps.cbr;
+        cqp_config_ = caps.cqp;
+        vbr1_config_ = caps.vbr1;
+        cbr1_config_ = caps.cbr1;
+        cqp1_config_ = caps.cqp1;
+        nv12_color_space_ = caps.nv12_color_space;
+        max_subregions_ = caps.max_subregions;
+        require_texture_arrays_ = (caps.support_flags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_RECONSTRUCTED_FRAMES_REQUIRE_TEXTURE_ARRAYS) != 0;
 
-        D3D12_COMMAND_QUEUE_DESC vpQueueDesc{};
-        vpQueueDesc.Type = D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS;
-        hr = device_->CreateCommandQueue(&vpQueueDesc, IID_PPV_ARGS(&vpQueue_));
+        constexpr D3D12_COMMAND_QUEUE_DESC vp_queue_desc{
+            .Type = D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS,
+            .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+            .NodeMask = 0
+        };
+        hr = device_->CreateCommandQueue(&vp_queue_desc, IID_PPV_ARGS(&vp_queue_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateCommandQueue(VIDEO_PROCESS)", hr);
-            return hr;
-        }
-
-        D3D12_COMMAND_QUEUE_DESC encQueueDesc{};
-        encQueueDesc.Type = D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE;
-        hr = device_->CreateCommandQueue(&encQueueDesc, IID_PPV_ARGS(&encQueue_));
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"CreateCommandQueue(VIDEO_ENCODE)", hr);
+            error_out = format_hr(L"CreateCommandQueue(VIDEO_PROCESS)", hr);
             return hr;
         }
 
-        D3D12_COMMAND_QUEUE_DESC copyQueueDesc{};
-        copyQueueDesc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
-        hr = device_->CreateCommandQueue(&copyQueueDesc, IID_PPV_ARGS(&copyQueue_));
+        constexpr D3D12_COMMAND_QUEUE_DESC enc_queue_desc{
+            .Type = D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE,
+            .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+            .NodeMask = 0
+        };
+        hr = device_->CreateCommandQueue(&enc_queue_desc, IID_PPV_ARGS(&enc_queue_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateCommandQueue(COPY)", hr);
+            error_out = format_hr(L"CreateCommandQueue(VIDEO_ENCODE)", hr);
             return hr;
         }
 
-        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&vpFence_));
+        constexpr D3D12_COMMAND_QUEUE_DESC copy_queue_desc{
+            .Type = D3D12_COMMAND_LIST_TYPE_COPY,
+            .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+            .NodeMask = 0
+        };
+        hr = device_->CreateCommandQueue(&copy_queue_desc, IID_PPV_ARGS(&copy_queue_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateFence(vp)", hr);
-            return hr;
-        }
-        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&encFence_));
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"CreateFence(enc)", hr);
-            return hr;
-        }
-        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copyFence_));
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"CreateFence(copy)", hr);
+            error_out = format_hr(L"CreateCommandQueue(COPY)", hr);
             return hr;
         }
 
-        vpEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        encEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        copyEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!vpEvent_ || !encEvent_ || !copyEvent_)
+        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&vp_fence_));
+        if (FAILED(hr))
         {
-            errorOut = L"CreateEventW failed";
+            error_out = format_hr(L"CreateFence(vp)", hr);
+            return hr;
+        }
+        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&enc_fence_));
+        if (FAILED(hr))
+        {
+            error_out = format_hr(L"CreateFence(enc)", hr);
+            return hr;
+        }
+        hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_fence_));
+        if (FAILED(hr))
+        {
+            error_out = format_hr(L"CreateFence(copy)", hr);
+            return hr;
+        }
+
+        vp_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        enc_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        copy_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!vp_event_ || !enc_event_ || !copy_event_)
+        {
+            error_out = L"CreateEventW failed";
             return HRESULT_FROM_WIN32(GetLastError());
         }
 
-        D3D12_VIDEO_PROCESS_INPUT_STREAM_DESC vpIn{};
-        vpIn.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        vpIn.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-        vpIn.SourceAspectRatio = { 1, 1 };
-        vpIn.DestinationAspectRatio = { 1, 1 };
-        vpIn.FrameRate = { fpsNum_, fpsDen_ };
-        vpIn.SourceSizeRange = { width_, height_, width_, height_ };
-        vpIn.DestinationSizeRange = { width_, height_, width_, height_ };
-        vpIn.FieldType = D3D12_VIDEO_FIELD_TYPE_NONE;
-        vpIn.StereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
+        D3D12_VIDEO_PROCESS_INPUT_STREAM_DESC vp_in{};
+        vp_in.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        vp_in.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        vp_in.SourceAspectRatio = { .Numerator = 1, .Denominator = 1 };
+        vp_in.DestinationAspectRatio = { .Numerator = 1, .Denominator = 1 };
+        vp_in.FrameRate = { .Numerator = fps_num_, .Denominator = fps_den_ };
+        vp_in.SourceSizeRange = { .MaxWidth = width_, .MaxHeight = height_, .MinWidth = width_, .MinHeight = height_ };
+        vp_in.DestinationSizeRange = { .MaxWidth = width_, .MaxHeight = height_, .MinWidth = width_, .MinHeight = height_ };
+        vp_in.FieldType = D3D12_VIDEO_FIELD_TYPE_NONE;
+        vp_in.StereoFormat = D3D12_VIDEO_FRAME_STEREO_FORMAT_NONE;
 
-        D3D12_VIDEO_PROCESS_OUTPUT_STREAM_DESC vpOut{};
-        vpOut.Format = DXGI_FORMAT_NV12;
-        vpOut.ColorSpace = nv12ColorSpace_;
-        vpOut.AlphaFillMode = D3D12_VIDEO_PROCESS_ALPHA_FILL_MODE_OPAQUE;
-        vpOut.FrameRate = { fpsNum_, fpsDen_ };
-        vpOut.EnableStereo = FALSE;
+        D3D12_VIDEO_PROCESS_OUTPUT_STREAM_DESC vp_out{};
+        vp_out.Format = DXGI_FORMAT_NV12;
+        vp_out.ColorSpace = nv12_color_space_;
+        vp_out.AlphaFillMode = D3D12_VIDEO_PROCESS_ALPHA_FILL_MODE_OPAQUE;
+        vp_out.FrameRate = { .Numerator = fps_num_, .Denominator = fps_den_ };
+        vp_out.EnableStereo = FALSE;
 
-        hr = videoDevice_->CreateVideoProcessor(0, &vpOut, 1, &vpIn, IID_PPV_ARGS(&videoProcessor_));
+        hr = video_device_->CreateVideoProcessor(0, &vp_out, 1, &vp_in, IID_PPV_ARGS(&video_processor_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateVideoProcessor", hr);
+            error_out = format_hr(L"CreateVideoProcessor", hr);
             return hr;
         }
 
-        D3D12_VIDEO_ENCODER_DESC encDesc{};
-        encDesc.NodeMask = 0;
-        encDesc.Flags = D3D12_VIDEO_ENCODER_FLAG_NONE;
-        encDesc.EncodeCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
-        encDesc.EncodeProfile.DataSize = sizeof(h264Profile_);
-        encDesc.EncodeProfile.pH264Profile = &h264Profile_;
-        encDesc.InputFormat = DXGI_FORMAT_NV12;
-        encDesc.CodecConfiguration.DataSize = sizeof(h264Config_);
-        encDesc.CodecConfiguration.pH264Config = &h264Config_;
-        encDesc.MaxMotionEstimationPrecision = D3D12_VIDEO_ENCODER_MOTION_ESTIMATION_PRECISION_MODE_MAXIMUM;
+        D3D12_VIDEO_ENCODER_DESC enc_desc{};
+        enc_desc.NodeMask = 0;
+        enc_desc.Flags = D3D12_VIDEO_ENCODER_FLAG_NONE;
+        enc_desc.EncodeCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
+        enc_desc.EncodeProfile.DataSize = sizeof(h264_profile_);
+        enc_desc.EncodeProfile.pH264Profile = &h264_profile_;
+        enc_desc.InputFormat = DXGI_FORMAT_NV12;
+        enc_desc.CodecConfiguration.DataSize = sizeof(h264_config_);
+        enc_desc.CodecConfiguration.pH264Config = &h264_config_;
+        enc_desc.MaxMotionEstimationPrecision = D3D12_VIDEO_ENCODER_MOTION_ESTIMATION_PRECISION_MODE_MAXIMUM;
 
-        hr = videoDevice_->CreateVideoEncoder(&encDesc, IID_PPV_ARGS(&videoEncoder_));
+        hr = video_device_->CreateVideoEncoder(&enc_desc, IID_PPV_ARGS(&video_encoder_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateVideoEncoder", hr);
+            error_out = format_hr(L"CreateVideoEncoder", hr);
             return hr;
         }
 
-        const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC resDesc{ width_, height_ };
-        D3D12_VIDEO_ENCODER_HEAP_DESC heapDesc{};
-        heapDesc.NodeMask = 0;
-        heapDesc.Flags = D3D12_VIDEO_ENCODER_HEAP_FLAG_NONE;
-        heapDesc.EncodeCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
-        heapDesc.EncodeProfile.DataSize = sizeof(h264Profile_);
-        heapDesc.EncodeProfile.pH264Profile = &h264Profile_;
-        heapDesc.EncodeLevel.DataSize = sizeof(h264Level_);
-        heapDesc.EncodeLevel.pH264LevelSetting = &h264Level_;
-        heapDesc.ResolutionsListCount = 1;
-        heapDesc.pResolutionList = &resDesc;
+        const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = width_, .Height = height_ };
+        D3D12_VIDEO_ENCODER_HEAP_DESC heap_desc{};
+        heap_desc.NodeMask = 0;
+        heap_desc.Flags = D3D12_VIDEO_ENCODER_HEAP_FLAG_NONE;
+        heap_desc.EncodeCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
+        heap_desc.EncodeProfile.DataSize = sizeof(h264_profile_);
+        heap_desc.EncodeProfile.pH264Profile = &h264_profile_;
+        heap_desc.EncodeLevel.DataSize = sizeof(h264_level_);
+        heap_desc.EncodeLevel.pH264LevelSetting = &h264_level_;
+        heap_desc.ResolutionsListCount = 1;
+        heap_desc.pResolutionList = &res_desc;
 
-        hr = videoDevice_->CreateVideoEncoderHeap(&heapDesc, IID_PPV_ARGS(&videoEncoderHeap_));
+        hr = video_device_->CreateVideoEncoderHeap(&heap_desc, IID_PPV_ARGS(&video_encoder_heap_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateVideoEncoderHeap", hr);
+            error_out = format_hr(L"CreateVideoEncoderHeap", hr);
             return hr;
         }
 
-        const auto defaultHeap = MakeHeapProps(D3D12_HEAP_TYPE_DEFAULT);
-        const auto readbackHeap = MakeHeapProps(D3D12_HEAP_TYPE_READBACK);
+        const auto default_heap = make_heap_props(D3D12_HEAP_TYPE_DEFAULT);
+        const auto readback_heap = make_heap_props(D3D12_HEAP_TYPE_READBACK);
 
-        const auto dpbFlags = D3D12_RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-        if (requireTextureArrays_)
+        constexpr auto dpb_flags = D3D12_RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        if (require_texture_arrays_)
         {
-            const auto dpbDesc = MakeTexture2DDesc(DXGI_FORMAT_NV12, width_, height_, static_cast<uint16_t>(kDpbCount), dpbFlags);
-            hr = device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dpbDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpbArray_));
+            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, k_dpb_count, dpb_flags);
+            hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &dpb_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpb_array_));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(dpbArray)", hr);
+                error_out = format_hr(L"CreateCommittedResource(dpbArray)", hr);
                 return hr;
             }
         }
         else
         {
-            const auto dpbDesc = MakeTexture2DDesc(DXGI_FORMAT_NV12, width_, height_, 1, dpbFlags);
-            for (uint32_t i = 0; i < kDpbCount; ++i)
+            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, 1, dpb_flags);
+            for (uint32_t i = 0; i < k_dpb_count; ++i)
             {
-                hr = device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dpbDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpbTextures_[i]));
+                hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &dpb_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpb_textures_[i]));
                 if (FAILED(hr))
                 {
-                    errorOut = FormatHr(L"CreateCommittedResource(dpbTexture)", hr);
+                    error_out = format_hr(L"CreateCommittedResource(dpbTexture)", hr);
                     return hr;
                 }
             }
         }
 
-        const uint64_t minBitstream = std::max<uint64_t>(4ull * 1024ull * 1024ull, static_cast<uint64_t>(width_) * height_ * 2ull);
-        bitstreamBufferSize_ = AlignUp(minBitstream, std::max<uint64_t>(caps.bitstreamAlignment, 65536ull));
-        rawMetadataBufferSize_ = AlignUp(caps.maxMetadataSize, std::max<uint64_t>(caps.metadataAlignment, 4096ull));
-        const uint64_t resolvedNeed = sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA) +
-            static_cast<uint64_t>(maxSubregions_) * sizeof(D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA);
-        resolvedMetadataBufferSize_ = AlignUp(resolvedNeed, 4096ull);
+        const uint64_t min_bitstream = std::max(4ull * 1024ull * 1024ull, static_cast<uint64_t>(width_) * height_ * 2ull);
+        bitstream_buffer_size_ = align_up(min_bitstream, std::max<uint64_t>(caps.bitstream_alignment, 65536ull));
+        raw_metadata_buffer_size_ = align_up(caps.max_metadata_size, std::max<uint64_t>(caps.metadata_alignment, 4096ull));
+        const uint64_t resolved_need = sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA) +
+            static_cast<uint64_t>(max_subregions_) * sizeof(D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA);
+        resolved_metadata_buffer_size_ = align_up(resolved_need, 4096ull);
 
-        const auto nv12Desc = MakeTexture2DDesc(DXGI_FORMAT_NV12, width_, height_, 1, D3D12_RESOURCE_FLAG_NONE);
-        const auto bsDesc = MakeBufferDesc(bitstreamBufferSize_);
-        const auto rawMetaDesc = MakeBufferDesc(rawMetadataBufferSize_);
-        const auto resolvedMetaDesc = MakeBufferDesc(resolvedMetadataBufferSize_);
+        const auto nv12_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, 1, D3D12_RESOURCE_FLAG_NONE);
+        const auto bs_desc = make_buffer_desc(bitstream_buffer_size_);
+        const auto raw_meta_desc = make_buffer_desc(raw_metadata_buffer_size_);
+        const auto resolved_meta_desc = make_buffer_desc(resolved_metadata_buffer_size_);
 
-        for (uint32_t i = 0; i < kSlotCount; ++i)
+        for (uint32_t i = 0; i < k_slot_count; ++i)
         {
             auto& slot = slots_[i];
-            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS, IID_PPV_ARGS(&slot.vpAllocator));
+            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS, IID_PPV_ARGS(&slot.vp_allocator));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommandAllocator(vp)", hr);
+                error_out = format_hr(L"CreateCommandAllocator(vp)", hr);
                 return hr;
             }
-            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE, IID_PPV_ARGS(&slot.encAllocator));
+            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE, IID_PPV_ARGS(&slot.enc_allocator));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommandAllocator(enc)", hr);
+                error_out = format_hr(L"CreateCommandAllocator(enc)", hr);
                 return hr;
             }
-            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&slot.copyAllocator));
+            hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&slot.copy_allocator));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommandAllocator(copy)", hr);
+                error_out = format_hr(L"CreateCommandAllocator(copy)", hr);
                 return hr;
             }
 
-            hr = device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &nv12Desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.nv12Input));
+            hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &nv12_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.nv12_input));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(nv12Input)", hr);
+                error_out = format_hr(L"CreateCommittedResource(nv12Input)", hr);
                 return hr;
             }
-            hr = device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bsDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.compressedBitstream));
+            hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &bs_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.compressed_bitstream));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(bitstream)", hr);
+                error_out = format_hr(L"CreateCommittedResource(bitstream)", hr);
                 return hr;
             }
-            hr = device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &rawMetaDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.rawMetadata));
+            hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &raw_meta_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&slot.raw_metadata));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(rawMetadata)", hr);
+                error_out = format_hr(L"CreateCommittedResource(rawMetadata)", hr);
                 return hr;
             }
-            hr = device_->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &resolvedMetaDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot.resolvedMetadata));
+            hr = device_->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &resolved_meta_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot.resolved_metadata));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(resolvedMetadata)", hr);
+                error_out = format_hr(L"CreateCommittedResource(resolvedMetadata)", hr);
                 return hr;
             }
-            hr = device_->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &bsDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot.bitstreamReadback));
+            hr = device_->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &bs_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot.bitstream_readback));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateCommittedResource(bitstreamReadback)", hr);
+                error_out = format_hr(L"CreateCommittedResource(bitstreamReadback)", hr);
                 return hr;
             }
         }
 
-        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS, slots_[0].vpAllocator.Get(), nullptr, IID_PPV_ARGS(&vpCmdList_));
+        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS, slots_[0].vp_allocator.Get(), nullptr, IID_PPV_ARGS(&vp_cmd_list_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateCommandList(vp)", hr);
+            error_out = format_hr(L"CreateCommandList(vp)", hr);
             return hr;
         }
-        vpCmdList_->Close();
+        if (FAILED(hr = vp_cmd_list_->Close()))
+        {
+            error_out = format_hr(L"vpCmdList::Close(init)", hr);
+            return hr;
+        }
 
-        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE, slots_[0].encAllocator.Get(), nullptr, IID_PPV_ARGS(&encCmdList_));
+        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_VIDEO_ENCODE, slots_[0].enc_allocator.Get(), nullptr, IID_PPV_ARGS(&enc_cmd_list_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateCommandList(enc)", hr);
+            error_out = format_hr(L"CreateCommandList(enc)", hr);
             return hr;
         }
-        encCmdList_->Close();
+        if (FAILED(hr = enc_cmd_list_->Close()))
+        {
+            error_out = format_hr(L"encCmdList::Close(init)", hr);
+            return hr;
+        }
 
-        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, slots_[0].copyAllocator.Get(), nullptr, IID_PPV_ARGS(&copyCmdList_));
+        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, slots_[0].copy_allocator.Get(), nullptr, IID_PPV_ARGS(&copy_cmd_list_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"CreateCommandList(copy)", hr);
+            error_out = format_hr(L"CreateCommandList(copy)", hr);
             return hr;
         }
-        copyCmdList_->Close();
-
-        if (initD3D11)
+        if (FAILED(hr = copy_cmd_list_->Close()))
         {
-            hr = EnsureD3D11Interop(initD3D11, errorOut);
-            if (FAILED(hr))
+            error_out = format_hr(L"copyCmdList::Close(init)", hr);
+            return hr;
+        }
+
+        if (init_dx11)
+        {
+            if (FAILED(hr = ensure_dx11_interop(init_dx11, error_out)))
                 return hr;
         }
 
-        H264HeaderParams headerParams{};
-        headerParams.width = width_;
-        headerParams.height = height_;
-        headerParams.fpsNum = fpsNum_;
-        headerParams.fpsDen = fpsDen_;
-        headerParams.profileIdc = ProfileEnumToIdc(h264Profile_);
-        headerParams.levelIdc = LevelEnumToIdc(h264Level_);
-        headerParams.cabac = (h264Config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_ENABLE_CABAC_ENCODING) != 0;
-        headerParams.transform8x8 = (h264Config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM) != 0;
-        headerParams.constrainedIntraPred = (h264Config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_CONSTRAINED_INTRAPREDICTION) != 0;
-        headerParams.log2MaxFrameNumMinus4 = h264Gop_.log2_max_frame_num_minus4;
-        headerParams.log2MaxPicOrderCntLsbMinus4 = h264Gop_.log2_max_pic_order_cnt_lsb_minus4;
-        headerParams.maxNumRefFrames = 1;
+        const h264_header_params header_params{
+            .width = width_,
+            .height = height_,
+            .fps_num = fps_num_,
+            .fps_den = fps_den_,
+            .profile_idc = profile_enum_to_idc(h264_profile_),
+            .level_idc = level_enum_to_idc(h264_level_),
+            .log2_max_frame_num_minus4 = h264_gop_.log2_max_frame_num_minus4,
+            .log2_max_pic_order_cnt_lsb_minus4 = h264_gop_.log2_max_pic_order_cnt_lsb_minus4,
+            .max_num_ref_frames = 1,
+            .cabac = (h264_config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_ENABLE_CABAC_ENCODING) != 0,
+            .enable_transform_block = (h264_config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM) != 0,
+            .constrained_intra_pred = (h264_config_.ConfigurationFlags & D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_CONSTRAINED_INTRAPREDICTION) != 0,
+            .reserved = 0
+        };
 
-        outProfileIdc = headerParams.profileIdc;
-        outLevelIdc = headerParams.levelIdc;
-        outSpsPps = BuildH264SpsPpsAnnexB(headerParams);
+        out_profile_idc = header_params.profile_idc;
+        out_level_idc = header_params.level_idc;
+        out_sps_pps = build_h264_sps_pps_annex_b(header_params);
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::BeginChunk(uint64_t startFrameIndex, uint32_t idrPicId, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::begin_chunk(const uint64_t start_frame_index, const uint32_t idr_pic_id, std::wstring& error_out)
     {
         if (finalized_)
             return E_UNEXPECTED;
 
-        HRESULT hr = FlushChunk(errorOut);
-        if (FAILED(hr))
+        if (const HRESULT hr = flush_chunk(error_out); FAILED(hr))
             return hr;
 
-        currentFrameIndex_ = startFrameIndex;
-        frameInGop_ = 0;
-        idrPicId_ = idrPicId & 1u;
-        forceNextIdr_ = true;
-        lastValidNv12Slot_ = -1;
+        current_frame_index_ = start_frame_index;
+        frame_in_gop_ = 0;
+        idr_pic_id_ = idr_pic_id & 1u;
+        force_next_idr_ = true;
+        last_valid_nv12_slot_ = -1;
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::FlushChunk(std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::flush_chunk(std::wstring& error_out)
     {
-        HRESULT firstHr = S_OK;
-        while (!encodeOrder_.empty())
+        HRESULT first_hr = S_OK;
+        while (!encode_order_.empty())
         {
-            HRESULT hr = FlushNextEncode(errorOut);
-            if (FAILED(hr) && SUCCEEDED(firstHr))
-                firstHr = hr;
+            if (const HRESULT hr = flush_next_encode(error_out); FAILED(hr) && SUCCEEDED(first_hr))
+                first_hr = hr;
         }
-        while (!copyOrder_.empty())
+        while (!copy_order_.empty())
         {
-            HRESULT hr = FlushNextCopy(errorOut);
-            if (FAILED(hr) && SUCCEEDED(firstHr))
-                firstHr = hr;
+            if (const HRESULT hr = flush_next_copy(error_out); FAILED(hr) && SUCCEEDED(first_hr))
+                first_hr = hr;
         }
-        return firstHr;
+        return first_hr;
     }
 
-    HRESULT D3D12H264Encoder::EnsureD3D11Interop(ID3D11Device* device, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::ensure_dx11_interop(ID3D11Device* device, std::wstring& error_out)
     {
         if (!device)
         {
-            if (d3d11Device_)
+            if (dx11_device_)
                 return S_OK;
 
             Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
             HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"CreateDXGIFactory1(interop)", hr);
+                error_out = format_hr(L"CreateDXGIFactory1(interop)", hr);
                 return hr;
             }
             Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-            hr = factory->EnumAdapterByLuid(adapterLuid_, IID_PPV_ARGS(&adapter));
+            hr = factory->EnumAdapterByLuid(adapter_luid_, IID_PPV_ARGS(&adapter));
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"EnumAdapterByLuid(interop)", hr);
+                error_out = format_hr(L"EnumAdapterByLuid(interop)", hr);
                 return hr;
             }
 
-            D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+            constexpr D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
             Microsoft::WRL::ComPtr<ID3D11Device> created;
             hr = D3D11CreateDevice(
                 adapter.Get(),
@@ -1061,130 +1089,131 @@ namespace fve
                 nullptr);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"D3D11CreateDevice(interop)", hr);
+                error_out = format_hr(L"D3D11CreateDevice(interop)", hr);
                 return hr;
             }
-            return EnsureD3D11Interop(created.Get(), errorOut);
+            return ensure_dx11_interop(created.Get(), error_out);
         }
 
-        if (d3d11Device_.Get() == device)
+        if (dx11_device_.Get() == device)
             return S_OK;
 
-        if (d3d11Device_)
+        if (dx11_device_)
         {
-            errorOut = L"D3D11 device changed during active encoding session";
+            error_out = L"D3D11 device changed during active encoding session";
             return E_INVALIDARG;
         }
 
-        Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDev;
-        HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dxgiDev));
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_dev;
+        HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dxgi_dev));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"QueryInterface(IDXGIDevice)", hr);
+            error_out = format_hr(L"QueryInterface(IDXGIDevice)", hr);
             return hr;
         }
-        Microsoft::WRL::ComPtr<IDXGIAdapter> dxgiAdapter;
-        hr = dxgiDev->GetAdapter(&dxgiAdapter);
+        Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+        hr = dxgi_dev->GetAdapter(&dxgi_adapter);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"IDXGIDevice::GetAdapter", hr);
+            error_out = format_hr(L"IDXGIDevice::GetAdapter", hr);
             return hr;
         }
-        DXGI_ADAPTER_DESC adDesc{};
-        hr = dxgiAdapter->GetDesc(&adDesc);
+        DXGI_ADAPTER_DESC ad_desc{};
+        hr = dxgi_adapter->GetDesc(&ad_desc);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"IDXGIAdapter::GetDesc", hr);
+            error_out = format_hr(L"IDXGIAdapter::GetDesc", hr);
             return hr;
         }
-        if (adDesc.AdapterLuid.HighPart != adapterLuid_.HighPart || adDesc.AdapterLuid.LowPart != adapterLuid_.LowPart)
+        if (ad_desc.AdapterLuid.HighPart != adapter_luid_.HighPart || ad_desc.AdapterLuid.LowPart != adapter_luid_.LowPart)
         {
-            errorOut = L"D3D11 texture adapter LUID does not match D3D12 device adapter";
+            error_out = L"D3D11 texture adapter LUID does not match D3D12 device adapter";
             return E_INVALIDARG;
         }
 
-        d3d11Device_ = device;
-        hr = d3d11Device_.As(&d3d11Device5_);
+        dx11_device_ = device;
+        hr = dx11_device_.As(&dx11_device5_);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"QueryInterface(ID3D11Device5)", hr);
+            error_out = format_hr(L"QueryInterface(ID3D11Device5)", hr);
             return hr;
         }
 
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
-        d3d11Device_->GetImmediateContext(&ctx);
-        hr = ctx.As(&d3d11Context4_);
+        dx11_device_->GetImmediateContext(&ctx);
+        hr = ctx.As(&dx11_context4_);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"QueryInterface(ID3D11DeviceContext4)", hr);
+            error_out = format_hr(L"QueryInterface(ID3D11DeviceContext4)", hr);
             return hr;
         }
 
-        hr = d3d11Device5_->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&d3d11Fence_));
+        hr = dx11_device5_->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&dx11_fence_));
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"ID3D11Device5::CreateFence", hr);
+            error_out = format_hr(L"ID3D11Device5::CreateFence", hr);
             return hr;
         }
 
-        HANDLE fenceHandle = nullptr;
-        hr = d3d11Fence_->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fenceHandle);
+        HANDLE fence_handle = nullptr;
+        hr = dx11_fence_->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"ID3D11Fence::CreateSharedHandle", hr);
+            error_out = format_hr(L"ID3D11Fence::CreateSharedHandle", hr);
             return hr;
         }
 
-        hr = device_->OpenSharedHandle(fenceHandle, IID_PPV_ARGS(&d3d12SharedFence_));
-        CloseHandle(fenceHandle);
+        hr = device_->OpenSharedHandle(fence_handle, IID_PPV_ARGS(&dx12_shared_fence_));
+        CloseHandle(fence_handle);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"ID3D12Device::OpenSharedHandle(fence)", hr);
+            error_out = format_hr(L"ID3D12Device::OpenSharedHandle(fence)", hr);
             return hr;
         }
 
-        D3D11_TEXTURE2D_DESC texDesc{};
-        texDesc.Width = width_;
-        texDesc.Height = height_;
-        texDesc.MipLevels = 1;
-        texDesc.ArraySize = 1;
-        texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        texDesc.SampleDesc = { 1, 0 };
-        texDesc.Usage = D3D11_USAGE_DEFAULT;
-        texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        texDesc.CPUAccessFlags = 0;
-        texDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        const D3D11_TEXTURE2D_DESC tex_desc{
+            .Width = width_,
+            .Height = height_,
+            .MipLevels = 1,
+            .ArraySize = 1,
+            .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+            .SampleDesc = {.Count = 1, .Quality = 0},
+            .Usage = D3D11_USAGE_DEFAULT,
+            .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+            .CPUAccessFlags = 0,
+            .MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE
+        };
 
-        for (uint32_t i = 0; i < kSlotCount; ++i)
+        for (uint32_t i = 0; i < k_slot_count; ++i)
         {
-            hr = d3d11Device_->CreateTexture2D(&texDesc, nullptr, &slots_[i].sharedBgraD3D11);
+            hr = dx11_device_->CreateTexture2D(&tex_desc, nullptr, &slots_[i].shared_bgra_dx11);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"ID3D11Device::CreateTexture2D(shared)", hr);
+                error_out = format_hr(L"ID3D11Device::CreateTexture2D(shared)", hr);
                 return hr;
             }
 
             Microsoft::WRL::ComPtr<IDXGIResource1> res1;
-            hr = slots_[i].sharedBgraD3D11.As(&res1);
+            hr = slots_[i].shared_bgra_dx11.As(&res1);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"QueryInterface(IDXGIResource1)", hr);
+                error_out = format_hr(L"QueryInterface(IDXGIResource1)", hr);
                 return hr;
             }
 
-            HANDLE texHandle = nullptr;
-            hr = res1->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &texHandle);
+            HANDLE tex_handle = nullptr;
+            hr = res1->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &tex_handle);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"IDXGIResource1::CreateSharedHandle", hr);
+                error_out = format_hr(L"IDXGIResource1::CreateSharedHandle", hr);
                 return hr;
             }
 
-            hr = device_->OpenSharedHandle(texHandle, IID_PPV_ARGS(&slots_[i].sharedBgraD3D12));
-            CloseHandle(texHandle);
+            hr = device_->OpenSharedHandle(tex_handle, IID_PPV_ARGS(&slots_[i].shared_bgra_dx12));
+            CloseHandle(tex_handle);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"ID3D12Device::OpenSharedHandle(texture)", hr);
+                error_out = format_hr(L"ID3D12Device::OpenSharedHandle(texture)", hr);
                 return hr;
             }
         }
@@ -1192,480 +1221,467 @@ namespace fve
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::EncodeD3D11Texture(ID3D11Texture2D* texture, bool reusePreviousInput, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::encode_dx11_texture(ID3D11Texture2D* texture, const bool reuse_previous_input, std::wstring& error_out)
     {
         if (finalized_)
             return E_UNEXPECTED;
-        if (!texture && !(reusePreviousInput && lastValidNv12Slot_ >= 0))
+        if (!texture && !(reuse_previous_input && last_valid_nv12_slot_ >= 0))
             return E_INVALIDARG;
 
-        const bool canReuse = reusePreviousInput && lastValidNv12Slot_ >= 0;
-        if (!canReuse)
+        const bool can_reuse = reuse_previous_input && last_valid_nv12_slot_ >= 0;
+        if (!can_reuse)
         {
-            Microsoft::WRL::ComPtr<ID3D11Device> srcDev;
-            texture->GetDevice(&srcDev);
-            HRESULT hr = EnsureD3D11Interop(srcDev.Get(), errorOut);
-            if (FAILED(hr))
+            Microsoft::WRL::ComPtr<ID3D11Device> src_dev;
+            texture->GetDevice(&src_dev);
+            if (const HRESULT hr = ensure_dx11_interop(src_dev.Get(), error_out); FAILED(hr))
                 return hr;
         }
 
-        const uint32_t slotIdx = nextSlot_ % kSlotCount;
-        HRESULT hr = WaitForSlotAvailable(slotIdx, errorOut);
+        const uint32_t slot_idx = static_cast<uint32_t>(next_slot_ % k_slot_count);
+        HRESULT hr = wait_for_slot_available(slot_idx, error_out);
         if (FAILED(hr))
             return hr;
 
-        uint32_t nv12Idx = slotIdx;
-        if (canReuse)
+        uint32_t nv12_idx = slot_idx;
+        if (can_reuse)
         {
-            nv12Idx = static_cast<uint32_t>(lastValidNv12Slot_);
+            nv12_idx = static_cast<uint32_t>(last_valid_nv12_slot_);
         }
         else
         {
-            if (nv12LastEncFence_[slotIdx] > 0)
+            if (nv12_last_enc_fence_[slot_idx] > 0)
             {
-                hr = WaitFence(encFence_.Get(), encEvent_, nv12LastEncFence_[slotIdx], errorOut);
-                if (FAILED(hr))
+                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out)))
                     return hr;
             }
-            if (slots_[slotIdx].vpFenceValue > 0)
+            if (slots_[slot_idx].vp_fence_value > 0)
             {
-                hr = WaitFence(vpFence_.Get(), vpEvent_, slots_[slotIdx].vpFenceValue, errorOut);
-                if (FAILED(hr))
+                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out)))
                     return hr;
             }
 
-            d3d11Context4_->CopyResource(slots_[slotIdx].sharedBgraD3D11.Get(), texture);
-            ++sharedFenceValue_;
-            hr = d3d11Context4_->Signal(d3d11Fence_.Get(), sharedFenceValue_);
+            dx11_context4_->CopyResource(slots_[slot_idx].shared_bgra_dx11.Get(), texture);
+            ++shared_fence_value_;
+            hr = dx11_context4_->Signal(dx11_fence_.Get(), shared_fence_value_);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"ID3D11DeviceContext4::Signal", hr);
+                error_out = format_hr(L"ID3D11DeviceContext4::Signal", hr);
                 return hr;
             }
-            d3d11Context4_->Flush();
-            lastValidNv12Slot_ = static_cast<int32_t>(slotIdx);
+            dx11_context4_->Flush();
+            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         }
 
-        hr = SubmitFrame(slotIdx, nv12Idx, !canReuse, errorOut);
-        if (FAILED(hr))
+        if (FAILED(hr = submit_frame(slot_idx, nv12_idx, !can_reuse, error_out)))
             return hr;
 
-        ++nextSlot_;
-        return PumpCompleted(errorOut);
+        ++next_slot_;
+        return pump_completed(error_out);
     }
 
-    HRESULT D3D12H264Encoder::EncodeBgraBuffer(const uint8_t* bgraData, uint32_t stride, bool reusePreviousInput, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::encode_bgra_buffer(const uint8_t* bgra_data, const uint32_t stride, const bool reuse_previous_input, std::wstring& error_out)
     {
         if (finalized_)
             return E_UNEXPECTED;
-        if (!bgraData && !(reusePreviousInput && lastValidNv12Slot_ >= 0))
+        if (!bgra_data && !(reuse_previous_input && last_valid_nv12_slot_ >= 0))
             return E_INVALIDARG;
 
-        const bool canReuse = reusePreviousInput && lastValidNv12Slot_ >= 0;
-        if (!canReuse)
+        const bool can_reuse = reuse_previous_input && last_valid_nv12_slot_ >= 0;
+        if (!can_reuse)
         {
-            HRESULT hr = EnsureD3D11Interop(nullptr, errorOut);
-            if (FAILED(hr))
+            if (const HRESULT hr = ensure_dx11_interop(nullptr, error_out); FAILED(hr))
                 return hr;
         }
 
-        const uint32_t slotIdx = nextSlot_ % kSlotCount;
-        HRESULT hr = WaitForSlotAvailable(slotIdx, errorOut);
+        const uint32_t slot_idx = static_cast<uint32_t>(next_slot_ % k_slot_count);
+        HRESULT hr = wait_for_slot_available(slot_idx, error_out);
         if (FAILED(hr))
             return hr;
 
-        uint32_t nv12Idx = slotIdx;
-        if (canReuse)
+        uint32_t nv12_idx = slot_idx;
+        if (can_reuse)
         {
-            nv12Idx = static_cast<uint32_t>(lastValidNv12Slot_);
+            nv12_idx = static_cast<uint32_t>(last_valid_nv12_slot_);
         }
         else
         {
-            if (nv12LastEncFence_[slotIdx] > 0)
+            if (nv12_last_enc_fence_[slot_idx] > 0)
             {
-                hr = WaitFence(encFence_.Get(), encEvent_, nv12LastEncFence_[slotIdx], errorOut);
-                if (FAILED(hr))
+                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out)))
                     return hr;
             }
-            if (slots_[slotIdx].vpFenceValue > 0)
+            if (slots_[slot_idx].vp_fence_value > 0)
             {
-                hr = WaitFence(vpFence_.Get(), vpEvent_, slots_[slotIdx].vpFenceValue, errorOut);
-                if (FAILED(hr))
+                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out)))
                     return hr;
             }
 
-            d3d11Context4_->UpdateSubresource(slots_[slotIdx].sharedBgraD3D11.Get(), 0, nullptr, bgraData, stride, 0);
-            ++sharedFenceValue_;
-            hr = d3d11Context4_->Signal(d3d11Fence_.Get(), sharedFenceValue_);
+            dx11_context4_->UpdateSubresource(slots_[slot_idx].shared_bgra_dx11.Get(), 0, nullptr, bgra_data, stride, 0);
+            ++shared_fence_value_;
+            hr = dx11_context4_->Signal(dx11_fence_.Get(), shared_fence_value_);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"ID3D11DeviceContext4::Signal(cpu)", hr);
+                error_out = format_hr(L"ID3D11DeviceContext4::Signal(cpu)", hr);
                 return hr;
             }
-            d3d11Context4_->Flush();
-            lastValidNv12Slot_ = static_cast<int32_t>(slotIdx);
+            dx11_context4_->Flush();
+            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         }
 
-        hr = SubmitFrame(slotIdx, nv12Idx, !canReuse, errorOut);
-        if (FAILED(hr))
+        if (FAILED(hr = submit_frame(slot_idx, nv12_idx, !can_reuse, error_out)))
             return hr;
 
-        ++nextSlot_;
-        return PumpCompleted(errorOut);
+        ++next_slot_;
+        return pump_completed(error_out);
     }
 
-    HRESULT D3D12H264Encoder::SubmitFrame(uint32_t slotIdx, uint32_t nv12Idx, bool runVideoProcess, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::submit_frame(const uint32_t slot_idx, const uint32_t nv12_idx, const bool run_video_process, std::wstring& error_out)
     {
-        auto& slot = slots_[slotIdx];
+        auto& slot = slots_[slot_idx];
         HRESULT hr = S_OK;
 
-        if (runVideoProcess)
+        if (run_video_process)
         {
-            hr = vpQueue_->Wait(d3d12SharedFence_.Get(), sharedFenceValue_);
+            hr = vp_queue_->Wait(dx12_shared_fence_.Get(), shared_fence_value_);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"vpQueue::Wait(sharedFence)", hr);
+                error_out = format_hr(L"vpQueue::Wait(sharedFence)", hr);
                 return hr;
             }
 
-            hr = slot.vpAllocator->Reset();
+            hr = slot.vp_allocator->Reset();
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"vpAllocator::Reset", hr);
+                error_out = format_hr(L"vpAllocator::Reset", hr);
                 return hr;
             }
-            hr = vpCmdList_->Reset(slot.vpAllocator.Get());
+            hr = vp_cmd_list_->Reset(slot.vp_allocator.Get());
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"vpCmdList::Reset", hr);
+                error_out = format_hr(L"vpCmdList::Reset", hr);
                 return hr;
             }
 
-            D3D12_RESOURCE_BARRIER preVp[2] = {
-                MakeTransition(slot.sharedBgraD3D12.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_PROCESS_READ),
-                MakeTransition(slot.nv12Input.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE)
+            const D3D12_RESOURCE_BARRIER pre_vp[2] = {
+                make_transition(slot.shared_bgra_dx12.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_PROCESS_READ),
+                make_transition(slot.nv12_input.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE)
             };
-            vpCmdList_->ResourceBarrier(2, preVp);
+            vp_cmd_list_->ResourceBarrier(2, pre_vp);
 
-            D3D12_VIDEO_PROCESS_INPUT_STREAM_ARGUMENTS vpInArgs{};
-            vpInArgs.InputStream[0].pTexture2D = slot.sharedBgraD3D12.Get();
-            vpInArgs.InputStream[0].Subresource = 0;
-            vpInArgs.Transform.SourceRectangle = { 0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_) };
-            vpInArgs.Transform.DestinationRectangle = { 0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_) };
-            vpInArgs.Transform.Orientation = D3D12_VIDEO_PROCESS_ORIENTATION_DEFAULT;
+            D3D12_VIDEO_PROCESS_INPUT_STREAM_ARGUMENTS vp_in_args{};
+            vp_in_args.InputStream[0].pTexture2D = slot.shared_bgra_dx12.Get();
+            vp_in_args.InputStream[0].Subresource = 0;
+            vp_in_args.Transform.SourceRectangle = { .left = 0, .top = 0, .right = static_cast<LONG>(width_), .bottom = static_cast<LONG>(height_) };
+            vp_in_args.Transform.DestinationRectangle = { .left = 0, .top = 0, .right = static_cast<LONG>(width_), .bottom = static_cast<LONG>(height_) };
+            vp_in_args.Transform.Orientation = D3D12_VIDEO_PROCESS_ORIENTATION_DEFAULT;
 
-            D3D12_VIDEO_PROCESS_OUTPUT_STREAM_ARGUMENTS vpOutArgs{};
-            vpOutArgs.OutputStream[0].pTexture2D = slot.nv12Input.Get();
-            vpOutArgs.OutputStream[0].Subresource = 0;
-            vpOutArgs.TargetRectangle = { 0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_) };
+            D3D12_VIDEO_PROCESS_OUTPUT_STREAM_ARGUMENTS vp_out_args{};
+            vp_out_args.OutputStream[0].pTexture2D = slot.nv12_input.Get();
+            vp_out_args.OutputStream[0].Subresource = 0;
+            vp_out_args.TargetRectangle = { .left = 0, .top = 0, .right = static_cast<LONG>(width_), .bottom = static_cast<LONG>(height_) };
 
-            vpCmdList_->ProcessFrames(videoProcessor_.Get(), &vpOutArgs, 1, &vpInArgs);
+            vp_cmd_list_->ProcessFrames(video_processor_.Get(), &vp_out_args, 1, &vp_in_args);
 
-            D3D12_RESOURCE_BARRIER postVp[2] = {
-                MakeTransition(slot.sharedBgraD3D12.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_PROCESS_READ, D3D12_RESOURCE_STATE_COMMON),
-                MakeTransition(slot.nv12Input.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE, D3D12_RESOURCE_STATE_COMMON)
+            const D3D12_RESOURCE_BARRIER post_vp[2] = {
+                make_transition(slot.shared_bgra_dx12.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_PROCESS_READ, D3D12_RESOURCE_STATE_COMMON),
+                make_transition(slot.nv12_input.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE, D3D12_RESOURCE_STATE_COMMON)
             };
-            vpCmdList_->ResourceBarrier(2, postVp);
+            vp_cmd_list_->ResourceBarrier(2, post_vp);
 
-            hr = vpCmdList_->Close();
+            hr = vp_cmd_list_->Close();
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"vpCmdList::Close", hr);
+                error_out = format_hr(L"vpCmdList::Close", hr);
                 return hr;
             }
 
-            ID3D12CommandList* vpLists[] = { vpCmdList_.Get() };
-            vpQueue_->ExecuteCommandLists(1, vpLists);
-            ++vpFenceValue_;
-            hr = vpQueue_->Signal(vpFence_.Get(), vpFenceValue_);
+            ID3D12CommandList* vp_lists[] = { vp_cmd_list_.Get() };
+            vp_queue_->ExecuteCommandLists(1, vp_lists);
+            ++vp_fence_value_;
+            hr = vp_queue_->Signal(vp_fence_.Get(), vp_fence_value_);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"vpQueue::Signal", hr);
+                error_out = format_hr(L"vpQueue::Signal", hr);
                 return hr;
             }
-            slot.vpFenceValue = vpFenceValue_;
+            slot.vp_fence_value = vp_fence_value_;
 
-            hr = encQueue_->Wait(vpFence_.Get(), vpFenceValue_);
+            hr = enc_queue_->Wait(vp_fence_.Get(), vp_fence_value_);
             if (FAILED(hr))
             {
-                errorOut = FormatHr(L"encQueue::Wait(vpFence)", hr);
+                error_out = format_hr(L"encQueue::Wait(vpFence)", hr);
                 return hr;
             }
         }
 
-        hr = slot.encAllocator->Reset();
+        hr = slot.enc_allocator->Reset();
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"encAllocator::Reset", hr);
+            error_out = format_hr(L"encAllocator::Reset", hr);
             return hr;
         }
-        hr = encCmdList_->Reset(slot.encAllocator.Get());
+        hr = enc_cmd_list_->Reset(slot.enc_allocator.Get());
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"encCmdList::Reset", hr);
+            error_out = format_hr(L"encCmdList::Reset", hr);
             return hr;
         }
 
-        const bool isIdr = forceNextIdr_ || (frameInGop_ >= h264Gop_.GOPLength);
-        if (isIdr)
+        const bool is_idr = force_next_idr_ || frame_in_gop_ >= h264_gop_.GOPLength;
+        if (is_idr)
         {
-            if (!forceNextIdr_)
-                idrPicId_ = (idrPicId_ + 1u) & 1u;
-            forceNextIdr_ = false;
-            frameInGop_ = 0;
+            if (!force_next_idr_)
+                idr_pic_id_ = idr_pic_id_ + 1u & 1u;
+            force_next_idr_ = false;
+            frame_in_gop_ = 0;
         }
 
-        const uint32_t frameNum = frameInGop_;
-        const uint32_t poc = frameInGop_ * 2u;
-        const uint32_t reconDpbIdx = frameInGop_ & 1u;
-        const uint32_t refDpbIdx = (frameInGop_ - 1u) & 1u;
+        const uint32_t frame_num = frame_in_gop_;
+        const uint32_t poc = frame_in_gop_ * 2u;
+        const uint32_t recon_dpb_idx = frame_in_gop_ & 1u;
+        const uint32_t ref_dpb_idx = frame_in_gop_ - 1u & 1u;
 
-        ID3D12Resource* nv12Tex = slots_[nv12Idx].nv12Input.Get();
-        ID3D12Resource* reconTex = requireTextureArrays_ ? dpbArray_.Get() : dpbTextures_[reconDpbIdx].Get();
-        const uint32_t reconSubres = requireTextureArrays_ ? reconDpbIdx : 0u;
-        ID3D12Resource* refTex = requireTextureArrays_ ? dpbArray_.Get() : dpbTextures_[refDpbIdx].Get();
-        uint32_t refSubres = requireTextureArrays_ ? refDpbIdx : 0u;
+        ID3D12Resource* nv12_tex = slots_[nv12_idx].nv12_input.Get();
+        ID3D12Resource* recon_tex = require_texture_arrays_ ? dpb_array_.Get() : dpb_textures_[recon_dpb_idx].Get();
+        const uint32_t recon_subres = require_texture_arrays_ ? recon_dpb_idx : 0u;
+        ID3D12Resource* ref_tex = require_texture_arrays_ ? dpb_array_.Get() : dpb_textures_[ref_dpb_idx].Get();
+        uint32_t ref_subres = require_texture_arrays_ ? ref_dpb_idx : 0u;
 
-        std::vector<D3D12_RESOURCE_BARRIER> preEnc;
-        preEnc.reserve(8);
-        preEnc.push_back(MakeTransition(nv12Tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
-        preEnc.push_back(MakeTransition(slot.compressedBitstream.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
-        preEnc.push_back(MakeTransition(slot.rawMetadata.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
+        std::vector<D3D12_RESOURCE_BARRIER> pre_enc;
+        pre_enc.reserve(8);
+        pre_enc.push_back(make_transition(nv12_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
+        pre_enc.push_back(make_transition(slot.compressed_bitstream.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
+        pre_enc.push_back(make_transition(slot.raw_metadata.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
 
-        if (requireTextureArrays_)
+        if (require_texture_arrays_)
         {
-            preEnc.push_back(MakeTransition(dpbArray_.Get(), reconDpbIdx, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
-            preEnc.push_back(MakeTransition(dpbArray_.Get(), reconDpbIdx + kDpbCount, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
-            if (!isIdr)
+            pre_enc.push_back(make_transition(dpb_array_.Get(), recon_dpb_idx, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
+            pre_enc.push_back(make_transition(dpb_array_.Get(), recon_dpb_idx + k_dpb_count, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
+            if (!is_idr)
             {
-                preEnc.push_back(MakeTransition(dpbArray_.Get(), refDpbIdx, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
-                preEnc.push_back(MakeTransition(dpbArray_.Get(), refDpbIdx + kDpbCount, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
+                pre_enc.push_back(make_transition(dpb_array_.Get(), ref_dpb_idx, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
+                pre_enc.push_back(make_transition(dpb_array_.Get(), ref_dpb_idx + k_dpb_count, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
             }
         }
         else
         {
-            preEnc.push_back(MakeTransition(reconTex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
-            if (!isIdr)
-                preEnc.push_back(MakeTransition(refTex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
+            pre_enc.push_back(make_transition(recon_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE));
+            if (!is_idr)
+                pre_enc.push_back(make_transition(ref_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ));
         }
 
-        encCmdList_->ResourceBarrier(static_cast<UINT>(preEnc.size()), preEnc.data());
+        enc_cmd_list_->ResourceBarrier(static_cast<UINT>(pre_enc.size()), pre_enc.data());
 
-        D3D12_VIDEO_ENCODER_REFERENCE_PICTURE_DESCRIPTOR_H264 refDesc{};
-        UINT list0RefIndex = 0;
+        D3D12_VIDEO_ENCODER_REFERENCE_PICTURE_DESCRIPTOR_H264 ref_desc{};
+        UINT list0_ref_index = 0;
 
-        D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_H264 picH264{};
-        picH264.Flags = D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_H264_FLAG_NONE;
-        picH264.FrameType = isIdr ? D3D12_VIDEO_ENCODER_FRAME_TYPE_H264_IDR_FRAME : D3D12_VIDEO_ENCODER_FRAME_TYPE_H264_P_FRAME;
-        picH264.pic_parameter_set_id = 0;
-        picH264.idr_pic_id = isIdr ? idrPicId_ : 0u;
-        picH264.PictureOrderCountNumber = poc;
-        picH264.FrameDecodingOrderNumber = frameNum;
-        picH264.TemporalLayerIndex = 0;
+        D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_H264 pic_h264{};
+        pic_h264.Flags = D3D12_VIDEO_ENCODER_PICTURE_CONTROL_CODEC_DATA_H264_FLAG_NONE;
+        pic_h264.FrameType = is_idr ? D3D12_VIDEO_ENCODER_FRAME_TYPE_H264_IDR_FRAME : D3D12_VIDEO_ENCODER_FRAME_TYPE_H264_P_FRAME;
+        pic_h264.pic_parameter_set_id = 0;
+        pic_h264.idr_pic_id = is_idr ? idr_pic_id_ : 0u;
+        pic_h264.PictureOrderCountNumber = poc;
+        pic_h264.FrameDecodingOrderNumber = frame_num;
+        pic_h264.TemporalLayerIndex = 0;
 
-        D3D12_VIDEO_ENCODER_ENCODEFRAME_INPUT_ARGUMENTS inArgs{};
-        inArgs.SequenceControlDesc.Flags = D3D12_VIDEO_ENCODER_SEQUENCE_CONTROL_FLAG_NONE;
-        inArgs.SequenceControlDesc.IntraRefreshConfig = { D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE, 0 };
-        inArgs.SequenceControlDesc.RateControl.Mode = rateControlMode_;
-        inArgs.SequenceControlDesc.RateControl.Flags = rateControlFlags_;
-        inArgs.SequenceControlDesc.RateControl.TargetFrameRate = { fpsNum_, fpsDen_ };
-        if (useRateControlExt1_)
+        D3D12_VIDEO_ENCODER_ENCODEFRAME_INPUT_ARGUMENTS in_args{};
+        in_args.SequenceControlDesc.Flags = D3D12_VIDEO_ENCODER_SEQUENCE_CONTROL_FLAG_NONE;
+        in_args.SequenceControlDesc.IntraRefreshConfig = { .Mode = D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE, .IntraRefreshDuration = 0 };
+        in_args.SequenceControlDesc.RateControl.Mode = rate_control_mode_;
+        in_args.SequenceControlDesc.RateControl.Flags = rate_control_flags_;
+        in_args.SequenceControlDesc.RateControl.TargetFrameRate = { .Numerator = fps_num_, .Denominator = fps_den_ };
+        if (use_rate_control_ext1_)
         {
-            if (rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
+            if (rate_control_mode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
             {
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(vbr1Config_);
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_VBR1 = &vbr1Config_;
+                in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(vbr1_config_);
+                in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_VBR1 = &vbr1_config_;
             }
-            else if (rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
+            else if (rate_control_mode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
             {
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cbr1Config_);
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CBR1 = &cbr1Config_;
+                in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cbr1_config_);
+                in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CBR1 = &cbr1_config_;
             }
             else
             {
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cqp1Config_);
-                inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CQP1 = &cqp1Config_;
+                in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cqp1_config_);
+                in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CQP1 = &cqp1_config_;
             }
         }
-        else if (rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
+        else if (rate_control_mode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR)
         {
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(vbrConfig_);
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_VBR = &vbrConfig_;
+            in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(vbr_config_);
+            in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_VBR = &vbr_config_;
         }
-        else if (rateControlMode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
+        else if (rate_control_mode_ == D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR)
         {
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cbrConfig_);
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CBR = &cbrConfig_;
+            in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cbr_config_);
+            in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CBR = &cbr_config_;
         }
         else
         {
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cqpConfig_);
-            inArgs.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CQP = &cqpConfig_;
+            in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cqp_config_);
+            in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CQP = &cqp_config_;
         }
-        inArgs.SequenceControlDesc.PictureTargetResolution = { width_, height_ };
-        inArgs.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
-        inArgs.SequenceControlDesc.CodecGopSequence.DataSize = sizeof(h264Gop_);
-        inArgs.SequenceControlDesc.CodecGopSequence.pH264GroupOfPictures = &h264Gop_;
+        in_args.SequenceControlDesc.PictureTargetResolution = { .Width = width_, .Height = height_ };
+        in_args.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
+        in_args.SequenceControlDesc.CodecGopSequence.DataSize = sizeof(h264_gop_);
+        in_args.SequenceControlDesc.CodecGopSequence.pH264GroupOfPictures = &h264_gop_;
 
-        if (!isIdr)
+        if (!is_idr)
         {
-            refDesc.ReconstructedPictureResourceIndex = 0;
-            refDesc.IsLongTermReference = FALSE;
-            refDesc.LongTermPictureIdx = 0;
-            refDesc.PictureOrderCountNumber = prevPoc_;
-            refDesc.FrameDecodingOrderNumber = prevFrameNum_;
-            refDesc.TemporalLayerIndex = 0;
+            ref_desc = {
+                .ReconstructedPictureResourceIndex = 0,
+                .IsLongTermReference = FALSE,
+                .LongTermPictureIdx = 0,
+                .PictureOrderCountNumber = prev_poc_,
+                .FrameDecodingOrderNumber = prev_frame_num_,
+                .TemporalLayerIndex = 0
+            };
 
-            picH264.List0ReferenceFramesCount = 1;
-            picH264.pList0ReferenceFrames = &list0RefIndex;
-            picH264.ReferenceFramesReconPictureDescriptorsCount = 1;
-            picH264.pReferenceFramesReconPictureDescriptors = &refDesc;
+            pic_h264.List0ReferenceFramesCount = 1;
+            pic_h264.pList0ReferenceFrames = &list0_ref_index;
+            pic_h264.ReferenceFramesReconPictureDescriptorsCount = 1;
+            pic_h264.pReferenceFramesReconPictureDescriptors = &ref_desc;
 
-            inArgs.PictureControlDesc.ReferenceFrames.NumTexture2Ds = 1;
-            inArgs.PictureControlDesc.ReferenceFrames.ppTexture2Ds = &refTex;
-            inArgs.PictureControlDesc.ReferenceFrames.pSubresources = &refSubres;
+            in_args.PictureControlDesc.ReferenceFrames.NumTexture2Ds = 1;
+            in_args.PictureControlDesc.ReferenceFrames.ppTexture2Ds = &ref_tex;
+            in_args.PictureControlDesc.ReferenceFrames.pSubresources = &ref_subres;
         }
 
-        inArgs.PictureControlDesc.IntraRefreshFrameIndex = 0;
-        inArgs.PictureControlDesc.Flags = D3D12_VIDEO_ENCODER_PICTURE_CONTROL_FLAG_USED_AS_REFERENCE_PICTURE;
-        inArgs.PictureControlDesc.PictureControlCodecData.DataSize = sizeof(picH264);
-        inArgs.PictureControlDesc.PictureControlCodecData.pH264PicData = &picH264;
-        inArgs.pInputFrame = nv12Tex;
-        inArgs.InputFrameSubresource = 0;
-        inArgs.CurrentFrameBitstreamMetadataSize = 0;
+        in_args.PictureControlDesc.IntraRefreshFrameIndex = 0;
+        in_args.PictureControlDesc.Flags = D3D12_VIDEO_ENCODER_PICTURE_CONTROL_FLAG_USED_AS_REFERENCE_PICTURE;
+        in_args.PictureControlDesc.PictureControlCodecData.DataSize = sizeof(pic_h264);
+        in_args.PictureControlDesc.PictureControlCodecData.pH264PicData = &pic_h264;
+        in_args.pInputFrame = nv12_tex;
+        in_args.InputFrameSubresource = 0;
+        in_args.CurrentFrameBitstreamMetadataSize = 0;
 
-        D3D12_VIDEO_ENCODER_ENCODEFRAME_OUTPUT_ARGUMENTS outArgs{};
-        outArgs.Bitstream.pBuffer = slot.compressedBitstream.Get();
-        outArgs.Bitstream.FrameStartOffset = 0;
-        outArgs.ReconstructedPicture.pReconstructedPicture = reconTex;
-        outArgs.ReconstructedPicture.ReconstructedPictureSubresource = reconSubres;
-        outArgs.EncoderOutputMetadata.pBuffer = slot.rawMetadata.Get();
-        outArgs.EncoderOutputMetadata.Offset = 0;
+        D3D12_VIDEO_ENCODER_ENCODEFRAME_OUTPUT_ARGUMENTS out_args{};
+        out_args.Bitstream.pBuffer = slot.compressed_bitstream.Get();
+        out_args.Bitstream.FrameStartOffset = 0;
+        out_args.ReconstructedPicture.pReconstructedPicture = recon_tex;
+        out_args.ReconstructedPicture.ReconstructedPictureSubresource = recon_subres;
+        out_args.EncoderOutputMetadata.pBuffer = slot.raw_metadata.Get();
+        out_args.EncoderOutputMetadata.Offset = 0;
 
-        encCmdList_->EncodeFrame(videoEncoder_.Get(), videoEncoderHeap_.Get(), &inArgs, &outArgs);
+        enc_cmd_list_->EncodeFrame(video_encoder_.Get(), video_encoder_heap_.Get(), &in_args, &out_args);
 
-        const auto metaToRead = MakeTransition(
-            slot.rawMetadata.Get(),
+        const auto meta_to_read = make_transition(
+            slot.raw_metadata.Get(),
             D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
             D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE,
             D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ);
-        encCmdList_->ResourceBarrier(1, &metaToRead);
+        enc_cmd_list_->ResourceBarrier(1, &meta_to_read);
 
-        D3D12_VIDEO_ENCODER_RESOLVE_METADATA_INPUT_ARGUMENTS resolveIn{};
-        resolveIn.EncoderCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
-        resolveIn.EncoderProfile.DataSize = sizeof(h264Profile_);
-        resolveIn.EncoderProfile.pH264Profile = &h264Profile_;
-        resolveIn.EncoderInputFormat = DXGI_FORMAT_NV12;
-        resolveIn.EncodedPictureEffectiveResolution = { width_, height_ };
-        resolveIn.HWLayoutMetadata.pBuffer = slot.rawMetadata.Get();
-        resolveIn.HWLayoutMetadata.Offset = 0;
+        D3D12_VIDEO_ENCODER_RESOLVE_METADATA_INPUT_ARGUMENTS resolve_in{};
+        resolve_in.EncoderCodec = D3D12_VIDEO_ENCODER_CODEC_H264;
+        resolve_in.EncoderProfile.DataSize = sizeof(h264_profile_);
+        resolve_in.EncoderProfile.pH264Profile = &h264_profile_;
+        resolve_in.EncoderInputFormat = DXGI_FORMAT_NV12;
+        resolve_in.EncodedPictureEffectiveResolution = { .Width = width_, .Height = height_ };
+        resolve_in.HWLayoutMetadata.pBuffer = slot.raw_metadata.Get();
+        resolve_in.HWLayoutMetadata.Offset = 0;
 
-        D3D12_VIDEO_ENCODER_RESOLVE_METADATA_OUTPUT_ARGUMENTS resolveOut{};
-        resolveOut.ResolvedLayoutMetadata.pBuffer = slot.resolvedMetadata.Get();
-        resolveOut.ResolvedLayoutMetadata.Offset = 0;
+        D3D12_VIDEO_ENCODER_RESOLVE_METADATA_OUTPUT_ARGUMENTS resolve_out{};
+        resolve_out.ResolvedLayoutMetadata.pBuffer = slot.resolved_metadata.Get();
+        resolve_out.ResolvedLayoutMetadata.Offset = 0;
 
-        encCmdList_->ResolveEncoderOutputMetadata(&resolveIn, &resolveOut);
+        enc_cmd_list_->ResolveEncoderOutputMetadata(&resolve_in, &resolve_out);
 
-        std::vector<D3D12_RESOURCE_BARRIER> postEnc;
-        postEnc.reserve(8);
-        postEnc.push_back(MakeTransition(nv12Tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
-        postEnc.push_back(MakeTransition(slot.compressedBitstream.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
-        postEnc.push_back(MakeTransition(slot.rawMetadata.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
+        std::vector<D3D12_RESOURCE_BARRIER> post_enc;
+        post_enc.reserve(8);
+        post_enc.push_back(make_transition(nv12_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
+        post_enc.push_back(make_transition(slot.compressed_bitstream.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
+        post_enc.push_back(make_transition(slot.raw_metadata.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
 
-        if (requireTextureArrays_)
+        if (require_texture_arrays_)
         {
-            postEnc.push_back(MakeTransition(dpbArray_.Get(), reconDpbIdx, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
-            postEnc.push_back(MakeTransition(dpbArray_.Get(), reconDpbIdx + kDpbCount, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
-            if (!isIdr)
+            post_enc.push_back(make_transition(dpb_array_.Get(), recon_dpb_idx, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
+            post_enc.push_back(make_transition(dpb_array_.Get(), recon_dpb_idx + k_dpb_count, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
+            if (!is_idr)
             {
-                postEnc.push_back(MakeTransition(dpbArray_.Get(), refDpbIdx, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
-                postEnc.push_back(MakeTransition(dpbArray_.Get(), refDpbIdx + kDpbCount, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
+                post_enc.push_back(make_transition(dpb_array_.Get(), ref_dpb_idx, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
+                post_enc.push_back(make_transition(dpb_array_.Get(), ref_dpb_idx + k_dpb_count, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
             }
         }
         else
         {
-            postEnc.push_back(MakeTransition(reconTex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
-            if (!isIdr)
-                postEnc.push_back(MakeTransition(refTex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
+            post_enc.push_back(make_transition(recon_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE, D3D12_RESOURCE_STATE_COMMON));
+            if (!is_idr)
+                post_enc.push_back(make_transition(ref_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ, D3D12_RESOURCE_STATE_COMMON));
         }
 
-        encCmdList_->ResourceBarrier(static_cast<UINT>(postEnc.size()), postEnc.data());
+        enc_cmd_list_->ResourceBarrier(static_cast<UINT>(post_enc.size()), post_enc.data());
 
-        hr = encCmdList_->Close();
+        hr = enc_cmd_list_->Close();
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"encCmdList::Close", hr);
+            error_out = format_hr(L"encCmdList::Close", hr);
             return hr;
         }
 
-        ID3D12CommandList* encLists[] = { encCmdList_.Get() };
-        encQueue_->ExecuteCommandLists(1, encLists);
-        ++encFenceValue_;
-        hr = encQueue_->Signal(encFence_.Get(), encFenceValue_);
+        ID3D12CommandList* enc_lists[] = { enc_cmd_list_.Get() };
+        enc_queue_->ExecuteCommandLists(1, enc_lists);
+        ++enc_fence_value_;
+        hr = enc_queue_->Signal(enc_fence_.Get(), enc_fence_value_);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"encQueue::Signal", hr);
+            error_out = format_hr(L"encQueue::Signal", hr);
             return hr;
         }
 
-        nv12LastEncFence_[nv12Idx] = encFenceValue_;
-        slot.frameIndex = currentFrameIndex_;
-        slot.isIdr = isIdr;
-        slot.encFenceValue = encFenceValue_;
-        slot.pendingEncode = true;
-        encodeOrder_.push_back(slotIdx);
+        nv12_last_enc_fence_[nv12_idx] = enc_fence_value_;
+        slot.frame_index = current_frame_index_;
+        slot.is_idr = is_idr;
+        slot.enc_fence_value = enc_fence_value_;
+        slot.pending_encode = true;
+        encode_order_.push_back(slot_idx);
 
-        prevFrameNum_ = frameNum;
-        prevPoc_ = poc;
-        ++frameInGop_;
-        ++currentFrameIndex_;
-        ++totalFrames_;
+        prev_frame_num_ = frame_num;
+        prev_poc_ = poc;
+        ++frame_in_gop_;
+        ++current_frame_index_;
+        ++total_frames_;
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::PumpCompleted(std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::pump_completed(std::wstring& error_out)
     {
-        while (!copyOrder_.empty())
+        while (!copy_order_.empty())
         {
-            const uint32_t idx = copyOrder_.front();
-            if (copyFence_->GetCompletedValue() < slots_[idx].copyFenceValue)
+            if (const uint32_t idx = copy_order_.front(); copy_fence_->GetCompletedValue() < slots_[idx].copy_fence_value)
                 break;
-            HRESULT hr = FlushNextCopy(errorOut);
-            if (FAILED(hr))
+            if (const HRESULT hr = flush_next_copy(error_out); FAILED(hr))
                 return hr;
         }
 
-        while (!encodeOrder_.empty())
+        while (!encode_order_.empty())
         {
-            const uint32_t idx = encodeOrder_.front();
-            if (encFence_->GetCompletedValue() < slots_[idx].encFenceValue)
+            if (const uint32_t idx = encode_order_.front(); enc_fence_->GetCompletedValue() < slots_[idx].enc_fence_value)
                 break;
-            HRESULT hr = FlushNextEncode(errorOut);
-            if (FAILED(hr))
+            if (const HRESULT hr = flush_next_encode(error_out); FAILED(hr))
                 return hr;
         }
 
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::WaitForSlotAvailable(uint32_t slotIdx, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::wait_for_slot_available(const uint32_t slot_idx, std::wstring& error_out)
     {
-        while (slots_[slotIdx].pendingCopy)
+        while (slots_[slot_idx].pending_copy)
         {
-            HRESULT hr = FlushNextCopy(errorOut);
-            if (FAILED(hr))
+            if (const HRESULT hr = flush_next_copy(error_out); FAILED(hr))
                 return hr;
         }
 
-        while (slots_[slotIdx].pendingEncode)
+        while (slots_[slot_idx].pending_encode)
         {
-            HRESULT hr = FlushNextEncode(errorOut);
-            if (FAILED(hr))
+            if (const HRESULT hr = flush_next_encode(error_out); FAILED(hr))
                 return hr;
-            while (slots_[slotIdx].pendingCopy)
+            while (slots_[slot_idx].pending_copy)
             {
-                hr = FlushNextCopy(errorOut);
-                if (FAILED(hr))
+                if (const HRESULT hr = flush_next_copy(error_out); FAILED(hr))
                     return hr;
             }
         }
@@ -1673,39 +1689,39 @@ namespace fve
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::FlushNextEncode(std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::flush_next_encode(std::wstring& error_out)
     {
-        if (encodeOrder_.empty())
+        if (encode_order_.empty())
             return S_OK;
 
-        const uint32_t slotIdx = encodeOrder_.front();
-        auto& slot = slots_[slotIdx];
+        const uint32_t slot_idx = encode_order_.front();
+        auto& slot = slots_[slot_idx];
 
-        HRESULT hr = WaitFence(encFence_.Get(), encEvent_, slot.encFenceValue, errorOut);
+        HRESULT hr = wait_fence(enc_fence_.Get(), enc_event_, slot.enc_fence_value, error_out);
         if (FAILED(hr))
             return hr;
 
-        encodeOrder_.pop_front();
-        slot.pendingEncode = false;
+        encode_order_.pop_front();
+        slot.pending_encode = false;
 
-        D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(resolvedMetadataBufferSize_) };
+        const D3D12_RANGE read_range{ .Begin = 0, .End = resolved_metadata_buffer_size_ };
         void* mapped = nullptr;
-        hr = slot.resolvedMetadata->Map(0, &readRange, &mapped);
+        hr = slot.resolved_metadata->Map(0, &read_range, &mapped);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"resolvedMetadata::Map", hr);
+            error_out = format_hr(L"resolvedMetadata::Map", hr);
             return hr;
         }
 
         D3D12_VIDEO_ENCODER_OUTPUT_METADATA meta{};
         std::memcpy(&meta, mapped, sizeof(meta));
 
-        slot.subregionRanges.clear();
-        uint64_t endOffset = 0;
+        slot.subregion_ranges.clear();
+        uint64_t end_offset = 0;
 
         if (meta.EncodeErrorFlags == 0)
         {
-            const uint64_t count = std::min<uint64_t>(meta.WrittenSubregionsCount, maxSubregions_);
+            const uint64_t count = std::min<uint64_t>(meta.WrittenSubregionsCount, max_subregions_);
             const auto* subs = reinterpret_cast<const D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA*>(
                 static_cast<const uint8_t*>(mapped) + sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA));
             uint64_t cursor = 0;
@@ -1713,250 +1729,254 @@ namespace fve
             {
                 cursor += subs[i].bStartOffset;
                 if (subs[i].bSize > 0)
-                    slot.subregionRanges.emplace_back(cursor, subs[i].bSize);
+                    slot.subregion_ranges.emplace_back(cursor, subs[i].bSize);
                 cursor += subs[i].bSize;
             }
-            endOffset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
-            if (slot.subregionRanges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
-                slot.subregionRanges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
+            end_offset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
+            if (slot.subregion_ranges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
+                slot.subregion_ranges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
         }
 
-        D3D12_RANGE emptyWrite{ 0, 0 };
-        slot.resolvedMetadata->Unmap(0, &emptyWrite);
+        constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
+        slot.resolved_metadata->Unmap(0, &empty_write);
 
         if (meta.EncodeErrorFlags != 0)
         {
-            wchar_t buf[128];
-            swprintf_s(buf, L"D3D12 EncodeFrame reported error flags 0x%llX", static_cast<unsigned long long>(meta.EncodeErrorFlags));
-            errorOut = buf;
+            error_out = std::format(L"D3D12 EncodeFrame reported error flags 0x{:X}", meta.EncodeErrorFlags);
             return E_FAIL;
         }
 
-        if (endOffset > bitstreamBufferSize_)
+        if (end_offset > bitstream_buffer_size_)
         {
-            errorOut = L"Encoded bitstream exceeded allocated buffer capacity";
+            error_out = L"Encoded bitstream exceeded allocated buffer capacity";
             return E_OUTOFMEMORY;
         }
 
-        slot.copyBytes = endOffset;
-        slot.writtenSubregions = slot.subregionRanges.size();
+        slot.copy_bytes = end_offset;
+        slot.written_subregions = slot.subregion_ranges.size();
 
-        if (endOffset == 0)
+        if (end_offset == 0)
         {
-            while (!copyOrder_.empty())
+            while (!copy_order_.empty())
             {
-                hr = FlushNextCopy(errorOut);
-                if (FAILED(hr))
+                if (FAILED(hr = flush_next_copy(error_out)))
                     return hr;
             }
-            if (packetCallback_)
+            if (packet_callback_)
             {
-                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, nullptr, 0);
+                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nullptr, 0);
                 return S_OK;
             }
-            return muxer_.WriteVideoFrame(nullptr, 0, slot.frameIndex, slot.isIdr, errorOut);
+            return muxer_.write_video_frame(nullptr, 0, slot.frame_index, slot.is_idr, error_out);
         }
 
-        hr = slot.copyAllocator->Reset();
+        hr = slot.copy_allocator->Reset();
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"copyAllocator::Reset", hr);
+            error_out = format_hr(L"copyAllocator::Reset", hr);
             return hr;
         }
-        hr = copyCmdList_->Reset(slot.copyAllocator.Get(), nullptr);
+        hr = copy_cmd_list_->Reset(slot.copy_allocator.Get(), nullptr);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"copyCmdList::Reset", hr);
-            return hr;
-        }
-
-        copyCmdList_->CopyBufferRegion(slot.bitstreamReadback.Get(), 0, slot.compressedBitstream.Get(), 0, endOffset);
-
-        hr = copyCmdList_->Close();
-        if (FAILED(hr))
-        {
-            errorOut = FormatHr(L"copyCmdList::Close", hr);
+            error_out = format_hr(L"copyCmdList::Reset", hr);
             return hr;
         }
 
-        ID3D12CommandList* copyLists[] = { copyCmdList_.Get() };
-        copyQueue_->ExecuteCommandLists(1, copyLists);
-        ++copyFenceValue_;
-        hr = copyQueue_->Signal(copyFence_.Get(), copyFenceValue_);
+        copy_cmd_list_->CopyBufferRegion(slot.bitstream_readback.Get(), 0, slot.compressed_bitstream.Get(), 0, end_offset);
+
+        hr = copy_cmd_list_->Close();
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"copyQueue::Signal", hr);
+            error_out = format_hr(L"copyCmdList::Close", hr);
             return hr;
         }
 
-        slot.copyFenceValue = copyFenceValue_;
-        slot.pendingCopy = true;
-        copyOrder_.push_back(slotIdx);
+        ID3D12CommandList* copy_lists[] = { copy_cmd_list_.Get() };
+        copy_queue_->ExecuteCommandLists(1, copy_lists);
+        ++copy_fence_value_;
+        hr = copy_queue_->Signal(copy_fence_.Get(), copy_fence_value_);
+        if (FAILED(hr))
+        {
+            error_out = format_hr(L"copyQueue::Signal", hr);
+            return hr;
+        }
+
+        slot.copy_fence_value = copy_fence_value_;
+        slot.pending_copy = true;
+        copy_order_.push_back(slot_idx);
         return S_OK;
     }
 
-    HRESULT D3D12H264Encoder::FlushNextCopy(std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::flush_next_copy(std::wstring& error_out)
     {
-        if (copyOrder_.empty())
+        if (copy_order_.empty())
             return S_OK;
 
-        const uint32_t slotIdx = copyOrder_.front();
-        auto& slot = slots_[slotIdx];
+        const uint32_t slot_idx = copy_order_.front();
+        auto& slot = slots_[slot_idx];
 
-        HRESULT hr = WaitFence(copyFence_.Get(), copyEvent_, slot.copyFenceValue, errorOut);
+        HRESULT hr = wait_fence(copy_fence_.Get(), copy_event_, slot.copy_fence_value, error_out);
         if (FAILED(hr))
             return hr;
 
-        copyOrder_.pop_front();
-        slot.pendingCopy = false;
+        copy_order_.pop_front();
+        slot.pending_copy = false;
 
-        D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(slot.copyBytes) };
+        const D3D12_RANGE read_range{ .Begin = 0, .End = slot.copy_bytes };
         void* mapped = nullptr;
-        hr = slot.bitstreamReadback->Map(0, &readRange, &mapped);
+        hr = slot.bitstream_readback->Map(0, &read_range, &mapped);
         if (FAILED(hr))
         {
-            errorOut = FormatHr(L"bitstreamReadback::Map", hr);
+            error_out = format_hr(L"bitstreamReadback::Map", hr);
             return hr;
         }
 
         const auto* base = static_cast<const uint8_t*>(mapped);
-        if (slot.subregionRanges.size() == 1)
+        if (slot.subregion_ranges.size() == 1)
         {
-            const auto [offset, size] = slot.subregionRanges[0];
-            if (packetCallback_)
+            const auto [offset, size] = slot.subregion_ranges[0];
+            if (packet_callback_)
             {
-                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
+                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
                 hr = S_OK;
             }
             else
             {
-                hr = muxer_.WriteVideoFrame(base + offset, static_cast<size_t>(size), slot.frameIndex, slot.isIdr, errorOut);
+                hr = muxer_.write_video_frame(base + offset, size, slot.frame_index, slot.is_idr, error_out);
             }
         }
         else
         {
-            nalScratch_.clear();
-            for (const auto& [offset, size] : slot.subregionRanges)
-                nalScratch_.insert(nalScratch_.end(), base + offset, base + offset + size);
-            if (packetCallback_)
+            nal_scratch_.clear();
+            for (const auto& [offset, size] : slot.subregion_ranges)
+                nal_scratch_.insert(nal_scratch_.end(), base + offset, base + offset + size);
+            if (packet_callback_)
             {
-                packetCallback_(packetUserData_, slot.frameIndex, slot.isIdr ? 1 : 0, nalScratch_.data(), static_cast<uint32_t>(nalScratch_.size()));
+                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nal_scratch_.data(), static_cast<uint32_t>(nal_scratch_.size()));
                 hr = S_OK;
             }
             else
             {
-                hr = muxer_.WriteVideoFrame(nalScratch_.data(), nalScratch_.size(), slot.frameIndex, slot.isIdr, errorOut);
+                hr = muxer_.write_video_frame(nal_scratch_.data(), nal_scratch_.size(), slot.frame_index, slot.is_idr, error_out);
             }
         }
 
-        D3D12_RANGE emptyWrite{ 0, 0 };
-        slot.bitstreamReadback->Unmap(0, &emptyWrite);
+        constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
+        slot.bitstream_readback->Unmap(0, &empty_write);
         return hr;
     }
 
-    HRESULT D3D12H264Encoder::WriteAudioFloat(const float* samples, uint32_t sampleCount, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::write_audio_float(const float* samples, const uint32_t sample_count, std::wstring& error_out)
     {
-        return muxer_.WriteAudioFloat(samples, sampleCount, errorOut);
+        return muxer_.write_audio_float(samples, sample_count, error_out);
     }
 
-    HRESULT D3D12H264Encoder::Finalize(std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::finalize(std::wstring& error_out)
     {
         if (finalized_)
             return S_OK;
         finalized_ = true;
 
-        HRESULT firstHr = FlushChunk(errorOut);
+        HRESULT first_hr = flush_chunk(error_out);
 
-        if (vpFence_ && vpFenceValue_ > 0)
-            WaitFence(vpFence_.Get(), vpEvent_, vpFenceValue_, errorOut);
-        if (encFence_ && encFenceValue_ > 0)
-            WaitFence(encFence_.Get(), encEvent_, encFenceValue_, errorOut);
-        if (copyFence_ && copyFenceValue_ > 0)
-            WaitFence(copyFence_.Get(), copyEvent_, copyFenceValue_, errorOut);
+        if (vp_fence_ && vp_fence_value_ > 0)
+        {
+            if (const HRESULT hr = wait_fence(vp_fence_.Get(), vp_event_, vp_fence_value_, error_out); FAILED(hr) && SUCCEEDED(first_hr))
+                first_hr = hr;
+        }
+        if (enc_fence_ && enc_fence_value_ > 0)
+        {
+            if (const HRESULT hr = wait_fence(enc_fence_.Get(), enc_event_, enc_fence_value_, error_out); FAILED(hr) && SUCCEEDED(first_hr))
+                first_hr = hr;
+        }
+        if (copy_fence_ && copy_fence_value_ > 0)
+        {
+            if (const HRESULT hr = wait_fence(copy_fence_.Get(), copy_event_, copy_fence_value_, error_out); FAILED(hr) && SUCCEEDED(first_hr))
+                first_hr = hr;
+        }
 
-        if (packetCallback_)
-            return firstHr;
+        if (packet_callback_)
+            return first_hr;
 
-        HRESULT muxHr = muxer_.Finalize(errorOut);
-        return FAILED(firstHr) ? firstHr : muxHr;
+        const HRESULT mux_hr = muxer_.finalize(error_out);
+        return FAILED(first_hr) ? first_hr : mux_hr;
     }
 
-    HRESULT D3D12H264Encoder::WaitFence(ID3D12Fence* fence, HANDLE eventHandle, uint64_t value, std::wstring& errorOut)
+    HRESULT dx12_h264_encoder::wait_fence(ID3D12Fence* fence, HANDLE const event_handle, const uint64_t value, std::wstring& error_out)
     {
         if (!fence || value == 0)
             return S_OK;
         if (fence->GetCompletedValue() >= value)
             return S_OK;
 
-        HRESULT hr = fence->SetEventOnCompletion(value, eventHandle);
-        if (FAILED(hr))
+        if (const HRESULT hr = fence->SetEventOnCompletion(value, event_handle); FAILED(hr))
         {
-            errorOut = FormatHr(L"ID3D12Fence::SetEventOnCompletion", hr);
+            error_out = format_hr(L"ID3D12Fence::SetEventOnCompletion", hr);
             return hr;
         }
 
-        const DWORD waitResult = WaitForSingleObject(eventHandle, 30000);
-        if (waitResult != WAIT_OBJECT_0)
+        if (const DWORD wait_result = WaitForSingleObject(event_handle, 30000); wait_result != WAIT_OBJECT_0)
         {
-            errorOut = L"Timed out waiting for D3D12 fence";
+            error_out = L"Timed out waiting for D3D12 fence";
             return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         }
 
         return S_OK;
     }
 
-    void D3D12H264Encoder::Cleanup()
+    void dx12_h264_encoder::cleanup()
     {
         std::wstring ignored;
-        if (vpFence_ && vpFenceValue_ > 0 && vpEvent_)
-            WaitFence(vpFence_.Get(), vpEvent_, vpFenceValue_, ignored);
-        if (encFence_ && encFenceValue_ > 0 && encEvent_)
-            WaitFence(encFence_.Get(), encEvent_, encFenceValue_, ignored);
-        if (copyFence_ && copyFenceValue_ > 0 && copyEvent_)
-            WaitFence(copyFence_.Get(), copyEvent_, copyFenceValue_, ignored);
+        if (vp_fence_ && vp_fence_value_ > 0 && vp_event_)
+            static_cast<void>(wait_fence(vp_fence_.Get(), vp_event_, vp_fence_value_, ignored));
+        if (enc_fence_ && enc_fence_value_ > 0 && enc_event_)
+            static_cast<void>(wait_fence(enc_fence_.Get(), enc_event_, enc_fence_value_, ignored));
+        if (copy_fence_ && copy_fence_value_ > 0 && copy_event_)
+            static_cast<void>(wait_fence(copy_fence_.Get(), copy_event_, copy_fence_value_, ignored));
 
         for (auto& slot : slots_)
             slot = {};
 
-        d3d12SharedFence_.Reset();
-        d3d11Fence_.Reset();
-        d3d11Context4_.Reset();
-        d3d11Device5_.Reset();
-        d3d11Device_.Reset();
+        dx12_shared_fence_.Reset();
+        dx11_fence_.Reset();
+        dx11_context4_.Reset();
+        dx11_device5_.Reset();
+        dx11_device_.Reset();
 
-        for (auto& tex : dpbTextures_)
+        for (auto& tex : dpb_textures_)
             tex.Reset();
-        dpbArray_.Reset();
+        dpb_array_.Reset();
 
-        videoEncoderHeap_.Reset();
-        videoEncoder_.Reset();
-        videoProcessor_.Reset();
-        copyCmdList_.Reset();
-        encCmdList_.Reset();
-        vpCmdList_.Reset();
-        copyQueue_.Reset();
-        encQueue_.Reset();
-        vpQueue_.Reset();
-        copyFence_.Reset();
-        encFence_.Reset();
-        vpFence_.Reset();
-        videoDevice_.Reset();
+        video_encoder_heap_.Reset();
+        video_encoder_.Reset();
+        video_processor_.Reset();
+        copy_cmd_list_.Reset();
+        enc_cmd_list_.Reset();
+        vp_cmd_list_.Reset();
+        copy_queue_.Reset();
+        enc_queue_.Reset();
+        vp_queue_.Reset();
+        copy_fence_.Reset();
+        enc_fence_.Reset();
+        vp_fence_.Reset();
+        video_device_.Reset();
         device_.Reset();
 
-        if (vpEvent_)
+        if (vp_event_)
         {
-            CloseHandle(vpEvent_);
-            vpEvent_ = nullptr;
+            CloseHandle(vp_event_);
+            vp_event_ = nullptr;
         }
-        if (encEvent_)
+        if (enc_event_)
         {
-            CloseHandle(encEvent_);
-            encEvent_ = nullptr;
+            CloseHandle(enc_event_);
+            enc_event_ = nullptr;
         }
-        if (copyEvent_)
+        if (copy_event_)
         {
-            CloseHandle(copyEvent_);
-            copyEvent_ = nullptr;
+            CloseHandle(copy_event_);
+            copy_event_ = nullptr;
         }
     }
 }
