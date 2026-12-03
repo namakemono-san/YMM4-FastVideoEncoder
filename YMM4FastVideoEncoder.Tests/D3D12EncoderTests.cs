@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using YMM4FastVideoEncoder.Core.Encoding;
 using YukkuriMovieMaker.Project;
@@ -17,11 +18,11 @@ public class D3D12EncoderTests
         var ppsIndex = -1;
         for (var i = 5; i <= headers.Length - 5; i++)
         {
-            if (headers[i] == 0x00 && headers[i + 1] == 0x00 && headers[i + 2] == 0x00 && headers[i + 3] == 0x01 && headers[i + 4] == 0x68)
-            {
-                ppsIndex = i;
-                break;
-            }
+            if (headers[i] != 0x00 || headers[i + 1] != 0x00 || headers[i + 2] != 0x00 || headers[i + 3] != 0x01 || headers[i + 4] != 0x68)
+                continue;
+
+            ppsIndex = i;
+            break;
         }
 
         Assert.True(ppsIndex > 8);
@@ -49,7 +50,7 @@ public class D3D12EncoderTests
                 frame[i + 3] = 255;
             }
 
-            var audio = new float[(videoInfo.Hz / videoInfo.FPS) * 2];
+            var audio = new float[videoInfo.Hz / videoInfo.FPS * 2];
 
             using (var session = D3D12VideoEncoderSession.Create(tempPath, videoInfo, probe.AdapterName))
             {
@@ -98,33 +99,27 @@ public class D3D12EncoderTests
         var tempPath = Path.Combine(Path.GetTempPath(), $"fve-d3d12-multi-{Guid.NewGuid():N}.mp4");
         try
         {
-            var packets = new System.Collections.Concurrent.ConcurrentDictionary<ulong, EncodedVideoPacket>();
+            var packets = new ConcurrentDictionary<ulong, EncodedVideoPacket>();
             using var s0 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
             using var s1 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
             Assert.Equal(s0.SpsPps, s1.SpsPps);
 
             var stride = videoInfo.Width * 4;
-            Parallel.Invoke(
-                () =>
-                {
-                    var buf = new byte[stride * videoInfo.Height];
-                    Array.Fill(buf, (byte)80);
-                    s0.BeginChunk(0, 0);
-                    s0.EncodeBgraBuffer(buf, stride, false);
-                    for (var i = 1; i < 6; i++)
-                        s0.EncodeDuplicateFrame();
-                    s0.FlushChunk();
-                },
-                () =>
-                {
-                    var buf = new byte[stride * videoInfo.Height];
-                    Array.Fill(buf, (byte)180);
-                    s1.BeginChunk(6, 1);
-                    s1.EncodeBgraBuffer(buf, stride, false);
-                    for (var i = 1; i < 6; i++)
-                        s1.EncodeDuplicateFrame();
-                    s1.FlushChunk();
-                });
+            (D3D12PacketEncoderSession Session, byte Fill, ulong StartFrame, uint IdrPicId)[] jobs =
+            [
+                (s0, 80, 0, 0),
+                (s1, 180, 6, 1)
+            ];
+            Parallel.ForEach(jobs, job =>
+            {
+                var buf = new byte[stride * videoInfo.Height];
+                Array.Fill(buf, job.Fill);
+                job.Session.BeginChunk(job.StartFrame, job.IdrPicId);
+                job.Session.EncodeBgraBuffer(buf, stride, false);
+                for (var i = 1; i < 6; i++)
+                    job.Session.EncodeDuplicateFrame();
+                job.Session.FlushChunk();
+            });
 
             Assert.Equal(12, packets.Count);
             Assert.True(packets[0].IsIdr);
@@ -132,7 +127,7 @@ public class D3D12EncoderTests
             Assert.True(packets[6].IsIdr);
             Assert.False(packets[7].IsIdr);
 
-            var audio = new float[(videoInfo.Hz / videoInfo.FPS) * 2];
+            var audio = new float[videoInfo.Hz / videoInfo.FPS * 2];
             using (var muxer = D3D12Mp4Muxer.Create(tempPath, videoInfo, s0.SpsPps, s0.ProfileIdc, s0.LevelIdc))
             {
                 for (ulong f = 0; f < 12; f++)
