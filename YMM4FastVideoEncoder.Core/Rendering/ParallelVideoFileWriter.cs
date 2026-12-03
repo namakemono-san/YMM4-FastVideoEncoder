@@ -496,8 +496,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             if (!scene.TryCreateVideoSource(context, out var source) || source is null)
                 throw new InvalidOperationException("描画用のタイムラインを作成できませんでした。");
 
-            using (source)
             using (var cache = useItemRenderCache ? new ItemRenderCache(width, height) : null)
+            using (source)
             {
                 var d2d = context.DeviceContext;
                 using var target = d2d.CreateNotInitializedBitmap(width, height, BitmapOptions.Target | BitmapOptions.CannotDraw);
@@ -654,10 +654,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
     private void DisposeOwnedResources()
     {
-        fallbackReadable?.Dispose();
-        fallbackTarget?.Dispose();
-        fallbackCache?.Dispose();
         fallbackSource?.Dispose();
+        fallbackCache?.Dispose();
+        fallbackTarget?.Dispose();
+        fallbackReadable?.Dispose();
         cpuReadableBitmap?.Dispose();
         cpuUploadTarget?.Dispose();
         lastGpuBitmap?.Dispose();

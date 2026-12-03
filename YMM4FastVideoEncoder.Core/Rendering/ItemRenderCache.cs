@@ -170,10 +170,7 @@ internal sealed class ItemRenderCache : IDisposable
 
         disposed = true;
         foreach (var wrapper in wrappers.Values)
-        {
-            wrapper.ClearInput();
-            wrapper.Dispose();
-        }
+            wrapper.ReleaseCache();
 
         wrappers.Clear();
         activeOutputs.Clear();
@@ -198,10 +195,7 @@ internal sealed class ItemRenderCache : IDisposable
         foreach (var key in stale)
         {
             if (wrappers.Remove(key, out var wrapper))
-            {
-                wrapper.ClearInput();
-                wrapper.Dispose();
-            }
+                wrapper.ReleaseCache();
         }
     }
 
@@ -293,6 +287,12 @@ internal sealed class ItemRenderCache : IDisposable
             previousHash = stateHash;
             hasPreviousHash = true;
             return result;
+        }
+
+        public void ReleaseCache()
+        {
+            InvalidateCache();
+            effectOutput = baseOutput;
         }
 
         protected override void Dispose(bool disposing)
