@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <combaseapi.h>
 #include <format>
 #include <mfapi.h>
 
@@ -23,6 +24,8 @@ namespace fve
 
         int16_t float_to_pcm16(const float sample) noexcept
         {
+            if (!std::isfinite(sample))
+                return 0;
             if (sample >= 1.0f)
                 return 32767;
             if (sample <= -1.0f)
@@ -56,9 +59,27 @@ namespace fve
         audio_channels_ = config.audio_channels;
         sps_pps_annex_b_ = config.sps_pps_annex_b;
         if (audio_sample_rate_ > 0 && audio_channels_ > 0)
+        {
+            if (audio_sample_rate_ != 44100u && audio_sample_rate_ != 48000u)
+            {
+                error_out = L"Unsupported audio sample rate for MF AAC encoder";
+                return E_INVALIDARG;
+            }
             state_flags_ |= k_flag_has_audio;
+        }
         else
+        {
             state_flags_ &= ~k_flag_has_audio;
+        }
+
+        if (const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); SUCCEEDED(com_hr))
+        {
+            state_flags_ |= k_flag_com_initialized;
+        }
+        else if (com_hr != RPC_E_CHANGED_MODE)
+        {
+            return check_hr(com_hr, L"CoInitializeEx", error_out);
+        }
 
         HRESULT hr = check_hr(MFStartup(MF_VERSION, MFSTARTUP_LITE), L"MFStartup", error_out);
         if (FAILED(hr))
@@ -185,6 +206,10 @@ namespace fve
 
     HRESULT mf_muxer::write_video_frame(const uint8_t* data, const size_t size, const uint64_t frame_index, const bool is_idr, std::wstring& error_out)
     {
+        if (size > 0 && data == nullptr)
+            return E_INVALIDARG;
+
+        std::scoped_lock lock(write_mutex_);
         if (!sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
             return E_UNEXPECTED;
 
@@ -228,12 +253,18 @@ namespace fve
                 return hr;
         }
 
-        std::scoped_lock lock(write_mutex_);
-        return check_hr(sink_writer_->WriteSample(video_stream_index_, sample.Get()), L"WriteSample(video)", error_out);
+        hr = check_hr(sink_writer_->WriteSample(video_stream_index_, sample.Get()), L"WriteSample(video)", error_out);
+        if (SUCCEEDED(hr))
+            state_flags_ |= k_flag_has_video_sample;
+        return hr;
     }
 
     HRESULT mf_muxer::write_audio_float(const float* samples, const uint32_t sample_count, std::wstring& error_out)
     {
+        if (sample_count > 0 && samples == nullptr)
+            return E_INVALIDARG;
+
+        std::scoped_lock lock(write_mutex_);
         if ((state_flags_ & k_flag_has_audio) == 0 || sample_count == 0)
             return S_OK;
         if (!sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
@@ -272,19 +303,21 @@ namespace fve
 
         const uint64_t pts = mul_div_64(total_audio_frames_, 10000000ull, audio_sample_rate_);
         const uint64_t next_pts = mul_div_64(total_audio_frames_ + frame_count, 10000000ull, audio_sample_rate_);
-        total_audio_frames_ += frame_count;
 
         if (FAILED(hr = check_hr(sample->SetSampleTime(static_cast<LONGLONG>(pts)), L"SetSampleTime(audio)", error_out)))
             return hr;
         if (FAILED(hr = check_hr(sample->SetSampleDuration(static_cast<LONGLONG>(next_pts - pts)), L"SetSampleDuration(audio)", error_out)))
             return hr;
 
-        std::scoped_lock lock(write_mutex_);
-        return check_hr(sink_writer_->WriteSample(audio_stream_index_, sample.Get()), L"WriteSample(audio)", error_out);
+        hr = check_hr(sink_writer_->WriteSample(audio_stream_index_, sample.Get()), L"WriteSample(audio)", error_out);
+        if (SUCCEEDED(hr))
+            total_audio_frames_ += frame_count;
+        return hr;
     }
 
     HRESULT mf_muxer::finalize(std::wstring& error_out)
     {
+        std::scoped_lock lock(write_mutex_);
         if ((state_flags_ & k_flag_finalized) != 0)
             return S_OK;
         state_flags_ |= k_flag_finalized;
@@ -292,19 +325,28 @@ namespace fve
         if (!sink_writer_)
             return S_OK;
 
-        std::scoped_lock lock(write_mutex_);
-        const HRESULT hr = check_hr(sink_writer_->Finalize(), L"IMFSinkWriter::Finalize", error_out);
+        HRESULT hr = S_OK;
+        if ((state_flags_ & k_flag_has_video_sample) != 0)
+            hr = check_hr(sink_writer_->Finalize(), L"IMFSinkWriter::Finalize", error_out);
         sink_writer_.Reset();
         return hr;
     }
 
     void mf_muxer::shutdown()
     {
-        sink_writer_.Reset();
+        {
+            std::scoped_lock lock(write_mutex_);
+            sink_writer_.Reset();
+        }
         if ((state_flags_ & k_flag_mf_started) != 0)
         {
             static_cast<void>(MFShutdown());
             state_flags_ &= ~k_flag_mf_started;
+        }
+        if ((state_flags_ & k_flag_com_initialized) != 0)
+        {
+            CoUninitialize();
+            state_flags_ &= ~k_flag_com_initialized;
         }
     }
 }

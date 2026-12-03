@@ -188,11 +188,14 @@ namespace fve
             w.write_bit(p.constrained_intra_pred ? 1u : 0u);
             w.write_bit(0);
 
-            if (p.profile_idc == 100 && p.enable_transform_block)
+            if (p.profile_idc == 100 || p.profile_idc == 110 || p.profile_idc == 122 || p.profile_idc == 244)
             {
-                w.write_bit(1);
-                w.write_bit(0);
-                w.write_se(0);
+                if (p.enable_transform_block)
+                {
+                    w.write_bit(1);
+                    w.write_bit(0);
+                    w.write_se(0);
+                }
             }
 
             w.write_rbsp_trailing_bits();
@@ -202,6 +205,9 @@ namespace fve
 
     std::vector<uint8_t> build_h264_sps_pps_annex_b(const h264_header_params& params)
     {
+        if (params.width == 0 || params.height == 0)
+            return {};
+
         std::vector<uint8_t> result;
         append_annex_b_nal(result, 0x67, build_sps_rbsp(params));
         append_annex_b_nal(result, 0x68, build_pps_rbsp(params));

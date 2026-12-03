@@ -47,6 +47,8 @@ namespace fve
         static constexpr uint64_t k_flag_has_audio = 1ull << 0;
         static constexpr uint64_t k_flag_mf_started = 1ull << 1;
         static constexpr uint64_t k_flag_finalized = 1ull << 2;
+        static constexpr uint64_t k_flag_com_initialized = 1ull << 3;
+        static constexpr uint64_t k_flag_has_video_sample = 1ull << 4;
 
         void shutdown();
 

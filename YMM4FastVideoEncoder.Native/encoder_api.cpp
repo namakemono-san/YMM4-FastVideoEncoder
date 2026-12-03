@@ -202,10 +202,14 @@ FVE_API int32_t fve_create_dx12_h264_packet_encoder(
         *out_profile_idc = profile_idc;
     if (out_level_idc)
         *out_level_idc = level_idc;
-    if (out_sps_pps && sps_pps_capacity > 0 && !sps_pps.empty())
+    if (out_sps_pps && !sps_pps.empty())
     {
-        const size_t copy_bytes = std::min<size_t>(sps_pps.size(), sps_pps_capacity);
-        std::memcpy(out_sps_pps, sps_pps.data(), copy_bytes);
+        if (sps_pps.size() > sps_pps_capacity)
+        {
+            set_last_error_text(L"SPS/PPS output buffer capacity is too small");
+            return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+        }
+        std::memcpy(out_sps_pps, sps_pps.data(), sps_pps.size());
     }
 
     *out_handle = encoder.release();

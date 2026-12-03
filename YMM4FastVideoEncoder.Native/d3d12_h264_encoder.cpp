@@ -180,23 +180,61 @@ namespace fve
             }
             else
             {
-                for (UINT i = 0; factory->EnumAdapters1(i, &adapter_out) != DXGI_ERROR_NOT_FOUND; ++i)
+                HRESULT last_hr = DXGI_ERROR_NOT_FOUND;
+                for (UINT i = 0;; ++i)
                 {
+                    Microsoft::WRL::ComPtr<IDXGIAdapter1> candidate_adapter;
+                    if (factory->EnumAdapters1(i, &candidate_adapter) == DXGI_ERROR_NOT_FOUND)
+                        break;
+
                     DXGI_ADAPTER_DESC1 desc{};
-                    if (SUCCEEDED(adapter_out->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
+                    if (FAILED(candidate_adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0)
+                        continue;
+
+                    Microsoft::WRL::ComPtr<ID3D12Device> candidate_device;
+                    hr = D3D12CreateDevice(candidate_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&candidate_device));
+                    if (FAILED(hr))
                     {
+                        last_hr = hr;
+                        continue;
+                    }
+
+                    Microsoft::WRL::ComPtr<ID3D12VideoDevice3> candidate_video;
+                    hr = candidate_device.As(&candidate_video);
+                    if (FAILED(hr))
+                    {
+                        last_hr = hr;
+                        continue;
+                    }
+
+                    D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC codec_feat{};
+                    codec_feat.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+                    if (SUCCEEDED(candidate_video->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_CODEC, &codec_feat, sizeof(codec_feat)))
+                        && codec_feat.IsSupported)
+                    {
+                        adapter_out = std::move(candidate_adapter);
+                        device_out = std::move(candidate_device);
+                        video_device_out = std::move(candidate_video);
                         luid_out = desc.AdapterLuid;
                         adapter_name_out = desc.Description;
-                        break;
+                        return S_OK;
                     }
-                    adapter_out.Reset();
+
+                    if (!adapter_out)
+                    {
+                        adapter_out = std::move(candidate_adapter);
+                        device_out = std::move(candidate_device);
+                        video_device_out = std::move(candidate_video);
+                        luid_out = desc.AdapterLuid;
+                        adapter_name_out = desc.Description;
+                    }
                 }
 
-                if (!adapter_out)
-                {
-                    error_out = L"No hardware DXGI adapter found";
-                    return DXGI_ERROR_NOT_FOUND;
-                }
+                if (adapter_out && device_out && video_device_out)
+                    return S_OK;
+
+                error_out = L"No hardware DXGI adapter supporting D3D12 video was found";
+                return FAILED(last_hr) ? last_hr : DXGI_ERROR_NOT_FOUND;
             }
 
             hr = D3D12CreateDevice(adapter_out.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_out));
@@ -324,8 +362,27 @@ namespace fve
                 caps.codec_config.ConfigurationFlags |= D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM;
             }
             caps.codec_config.DirectModeConfig = D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_DIRECT_MODES_DISABLED;
-            caps.codec_config.DisableDeblockingFilterConfig =
-                D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_0_ALL_LUMA_CHROMA_SLICE_BLOCK_EDGES_ALWAYS_FILTERED;
+            if ((cfg_support.DisableDeblockingFilterSupportedModes &
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_FLAG_0_ALL_LUMA_CHROMA_SLICE_BLOCK_EDGES_ALWAYS_FILTERED) == 0 &&
+                (cfg_support.DisableDeblockingFilterSupportedModes &
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_FLAG_2_DISABLE_SLICE_BOUNDARIES_BLOCKS) != 0)
+            {
+                caps.codec_config.DisableDeblockingFilterConfig =
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_2_DISABLE_SLICE_BOUNDARIES_BLOCKS;
+            }
+            else if ((cfg_support.DisableDeblockingFilterSupportedModes &
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_FLAG_0_ALL_LUMA_CHROMA_SLICE_BLOCK_EDGES_ALWAYS_FILTERED) == 0 &&
+                (cfg_support.DisableDeblockingFilterSupportedModes &
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_FLAG_1_DISABLE_ALL_SLICE_BLOCK_EDGES) != 0)
+            {
+                caps.codec_config.DisableDeblockingFilterConfig =
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_1_DISABLE_ALL_SLICE_BLOCK_EDGES;
+            }
+            else
+            {
+                caps.codec_config.DisableDeblockingFilterConfig =
+                    D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_SLICES_DEBLOCKING_MODE_0_ALL_LUMA_CHROMA_SLICE_BLOCK_EDGES_ALWAYS_FILTERED;
+            }
 
             caps.gop = {
                 .GOPLength = std::clamp(gop_length > 0 ? gop_length : 120u, 1u, 120u),
@@ -605,9 +662,12 @@ namespace fve
         const uint32_t safe_fps_num = fps_num > 0 ? fps_num : 60u;
         const uint32_t safe_fps_den = fps_den > 0 ? fps_den : 1u;
         const uint32_t gop_length = std::clamp(safe_fps_num / safe_fps_den * 2u, 30u, 120u);
+        const uint64_t pixels_per_sec = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * safe_fps_num / safe_fps_den;
+        const uint64_t target_bitrate = std::clamp(pixels_per_sec / 10ull, 500000ull, 50000000ull);
+        const uint64_t peak_bitrate = target_bitrate + target_bitrate / 2ull;
 
         negotiated_encoder_caps caps{};
-        hr = negotiate_capabilities(video_device.Get(), width, height, safe_fps_num, safe_fps_den, gop_length, 12000000ull, 18000000ull, 20u, caps, error_out);
+        hr = negotiate_capabilities(video_device.Get(), width, height, safe_fps_num, safe_fps_den, gop_length, target_bitrate, peak_bitrate, 20u, caps, error_out);
         result.hresult = hr;
         result.validation_flags = static_cast<uint32_t>(caps.validation_flags);
         result.support_flags = static_cast<uint32_t>(caps.support_flags);
@@ -1131,8 +1191,9 @@ namespace fve
             return E_INVALIDARG;
         }
 
-        dx11_device_ = device;
-        hr = dx11_device_.As(&dx11_device5_);
+        Microsoft::WRL::ComPtr<ID3D11Device> local_dx11 = device;
+        Microsoft::WRL::ComPtr<ID3D11Device5> local_dx11_device5;
+        hr = local_dx11.As(&local_dx11_device5);
         if (FAILED(hr))
         {
             error_out = format_hr(L"QueryInterface(ID3D11Device5)", hr);
@@ -1140,15 +1201,17 @@ namespace fve
         }
 
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
-        dx11_device_->GetImmediateContext(&ctx);
-        hr = ctx.As(&dx11_context4_);
+        local_dx11->GetImmediateContext(&ctx);
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext4> local_dx11_context4;
+        hr = ctx.As(&local_dx11_context4);
         if (FAILED(hr))
         {
             error_out = format_hr(L"QueryInterface(ID3D11DeviceContext4)", hr);
             return hr;
         }
 
-        hr = dx11_device5_->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&dx11_fence_));
+        Microsoft::WRL::ComPtr<ID3D11Fence> local_dx11_fence;
+        hr = local_dx11_device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&local_dx11_fence));
         if (FAILED(hr))
         {
             error_out = format_hr(L"ID3D11Device5::CreateFence", hr);
@@ -1156,14 +1219,15 @@ namespace fve
         }
 
         HANDLE fence_handle = nullptr;
-        hr = dx11_fence_->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle);
+        hr = local_dx11_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle);
         if (FAILED(hr))
         {
             error_out = format_hr(L"ID3D11Fence::CreateSharedHandle", hr);
             return hr;
         }
 
-        hr = device_->OpenSharedHandle(fence_handle, IID_PPV_ARGS(&dx12_shared_fence_));
+        Microsoft::WRL::ComPtr<ID3D12Fence> local_dx12_shared_fence;
+        hr = device_->OpenSharedHandle(fence_handle, IID_PPV_ARGS(&local_dx12_shared_fence));
         CloseHandle(fence_handle);
         if (FAILED(hr))
         {
@@ -1184,9 +1248,11 @@ namespace fve
             .MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE
         };
 
+        std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, k_slot_count> local_shared_dx11;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, k_slot_count> local_shared_dx12;
         for (uint32_t i = 0; i < k_slot_count; ++i)
         {
-            hr = dx11_device_->CreateTexture2D(&tex_desc, nullptr, &slots_[i].shared_bgra_dx11);
+            hr = local_dx11->CreateTexture2D(&tex_desc, nullptr, &local_shared_dx11[i]);
             if (FAILED(hr))
             {
                 error_out = format_hr(L"ID3D11Device::CreateTexture2D(shared)", hr);
@@ -1194,7 +1260,7 @@ namespace fve
             }
 
             Microsoft::WRL::ComPtr<IDXGIResource1> res1;
-            hr = slots_[i].shared_bgra_dx11.As(&res1);
+            hr = local_shared_dx11[i].As(&res1);
             if (FAILED(hr))
             {
                 error_out = format_hr(L"QueryInterface(IDXGIResource1)", hr);
@@ -1209,13 +1275,24 @@ namespace fve
                 return hr;
             }
 
-            hr = device_->OpenSharedHandle(tex_handle, IID_PPV_ARGS(&slots_[i].shared_bgra_dx12));
+            hr = device_->OpenSharedHandle(tex_handle, IID_PPV_ARGS(&local_shared_dx12[i]));
             CloseHandle(tex_handle);
             if (FAILED(hr))
             {
                 error_out = format_hr(L"ID3D12Device::OpenSharedHandle(texture)", hr);
                 return hr;
             }
+        }
+
+        dx11_device_ = std::move(local_dx11);
+        dx11_device5_ = std::move(local_dx11_device5);
+        dx11_context4_ = std::move(local_dx11_context4);
+        dx11_fence_ = std::move(local_dx11_fence);
+        dx12_shared_fence_ = std::move(local_dx12_shared_fence);
+        for (uint32_t i = 0; i < k_slot_count; ++i)
+        {
+            slots_[i].shared_bgra_dx11 = std::move(local_shared_dx11[i]);
+            slots_[i].shared_bgra_dx12 = std::move(local_shared_dx12[i]);
         }
 
         return S_OK;
@@ -1231,6 +1308,15 @@ namespace fve
         const bool can_reuse = reuse_previous_input && last_valid_nv12_slot_ >= 0;
         if (!can_reuse)
         {
+            D3D11_TEXTURE2D_DESC src_desc{};
+            texture->GetDesc(&src_desc);
+            if (src_desc.Width != width_ || src_desc.Height != height_
+                || src_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || src_desc.SampleDesc.Count != 1)
+            {
+                error_out = L"Input D3D11 texture dimensions or format do not match encoder configuration";
+                return E_INVALIDARG;
+            }
+
             Microsoft::WRL::ComPtr<ID3D11Device> src_dev;
             texture->GetDevice(&src_dev);
             if (const HRESULT hr = ensure_dx11_interop(src_dev.Get(), error_out); FAILED(hr))
@@ -1269,12 +1355,13 @@ namespace fve
                 return hr;
             }
             dx11_context4_->Flush();
-            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         }
 
         if (FAILED(hr = submit_frame(slot_idx, nv12_idx, !can_reuse, error_out)))
             return hr;
 
+        if (!can_reuse)
+            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         ++next_slot_;
         return pump_completed(error_out);
     }
@@ -1289,6 +1376,11 @@ namespace fve
         const bool can_reuse = reuse_previous_input && last_valid_nv12_slot_ >= 0;
         if (!can_reuse)
         {
+            if (stride < width_ * 4u)
+            {
+                error_out = L"BGRA buffer stride is smaller than frame width * 4";
+                return E_INVALIDARG;
+            }
             if (const HRESULT hr = ensure_dx11_interop(nullptr, error_out); FAILED(hr))
                 return hr;
         }
@@ -1325,12 +1417,13 @@ namespace fve
                 return hr;
             }
             dx11_context4_->Flush();
-            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         }
 
         if (FAILED(hr = submit_frame(slot_idx, nv12_idx, !can_reuse, error_out)))
             return hr;
 
+        if (!can_reuse)
+            last_valid_nv12_slot_ = static_cast<int32_t>(slot_idx);
         ++next_slot_;
         return pump_completed(error_out);
     }
@@ -1650,7 +1743,14 @@ namespace fve
     {
         while (!copy_order_.empty())
         {
-            if (const uint32_t idx = copy_order_.front(); copy_fence_->GetCompletedValue() < slots_[idx].copy_fence_value)
+            const uint64_t completed = copy_fence_->GetCompletedValue();
+            if (completed == UINT64_MAX)
+            {
+                const HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : DXGI_ERROR_DEVICE_REMOVED;
+                error_out = format_hr(L"D3D12 device removed (copy fence)", FAILED(reason) ? reason : DXGI_ERROR_DEVICE_REMOVED);
+                return FAILED(reason) ? reason : DXGI_ERROR_DEVICE_REMOVED;
+            }
+            if (const uint32_t idx = copy_order_.front(); completed < slots_[idx].copy_fence_value)
                 break;
             if (const HRESULT hr = flush_next_copy(error_out); FAILED(hr))
                 return hr;
@@ -1658,7 +1758,14 @@ namespace fve
 
         while (!encode_order_.empty())
         {
-            if (const uint32_t idx = encode_order_.front(); enc_fence_->GetCompletedValue() < slots_[idx].enc_fence_value)
+            const uint64_t completed = enc_fence_->GetCompletedValue();
+            if (completed == UINT64_MAX)
+            {
+                const HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : DXGI_ERROR_DEVICE_REMOVED;
+                error_out = format_hr(L"D3D12 device removed (encode fence)", FAILED(reason) ? reason : DXGI_ERROR_DEVICE_REMOVED);
+                return FAILED(reason) ? reason : DXGI_ERROR_DEVICE_REMOVED;
+            }
+            if (const uint32_t idx = encode_order_.front(); completed < slots_[idx].enc_fence_value)
                 break;
             if (const HRESULT hr = flush_next_encode(error_out); FAILED(hr))
                 return hr;
@@ -1695,14 +1802,13 @@ namespace fve
             return S_OK;
 
         const uint32_t slot_idx = encode_order_.front();
+        encode_order_.pop_front();
         auto& slot = slots_[slot_idx];
+        slot.pending_encode = false;
 
         HRESULT hr = wait_fence(enc_fence_.Get(), enc_event_, slot.enc_fence_value, error_out);
         if (FAILED(hr))
             return hr;
-
-        encode_order_.pop_front();
-        slot.pending_encode = false;
 
         const D3D12_RANGE read_range{ .Begin = 0, .End = resolved_metadata_buffer_size_ };
         void* mapped = nullptr;
@@ -1718,23 +1824,33 @@ namespace fve
 
         slot.subregion_ranges.clear();
         uint64_t end_offset = 0;
+        bool subregion_overflow = false;
 
         if (meta.EncodeErrorFlags == 0)
         {
-            const uint64_t count = std::min<uint64_t>(meta.WrittenSubregionsCount, max_subregions_);
-            const auto* subs = reinterpret_cast<const D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA*>(
-                static_cast<const uint8_t*>(mapped) + sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA));
-            uint64_t cursor = 0;
-            for (uint64_t i = 0; i < count; ++i)
+            if (meta.WrittenSubregionsCount > max_subregions_)
             {
-                cursor += subs[i].bStartOffset;
-                if (subs[i].bSize > 0)
-                    slot.subregion_ranges.emplace_back(cursor, subs[i].bSize);
-                cursor += subs[i].bSize;
+                subregion_overflow = true;
             }
-            end_offset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
-            if (slot.subregion_ranges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
-                slot.subregion_ranges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
+            else
+            {
+                const auto* subs = reinterpret_cast<const D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA*>(
+                    static_cast<const uint8_t*>(mapped) + sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA));
+                uint64_t cursor = 0;
+                for (uint64_t i = 0; i < meta.WrittenSubregionsCount; ++i)
+                {
+                    if (subs[i].bSize > subs[i].bStartOffset)
+                    {
+                        const uint64_t payload_offset = cursor + subs[i].bStartOffset;
+                        const uint64_t payload_size = subs[i].bSize - subs[i].bStartOffset;
+                        slot.subregion_ranges.emplace_back(payload_offset, payload_size);
+                    }
+                    cursor += subs[i].bSize;
+                }
+                end_offset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
+                if (slot.subregion_ranges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
+                    slot.subregion_ranges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
+            }
         }
 
         constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
@@ -1746,6 +1862,12 @@ namespace fve
             return E_FAIL;
         }
 
+        if (subregion_overflow)
+        {
+            error_out = L"D3D12 EncodeFrame emitted more subregions than negotiated max_subregions";
+            return E_UNEXPECTED;
+        }
+
         if (end_offset > bitstream_buffer_size_)
         {
             error_out = L"Encoded bitstream exceeded allocated buffer capacity";
@@ -1755,19 +1877,10 @@ namespace fve
         slot.copy_bytes = end_offset;
         slot.written_subregions = slot.subregion_ranges.size();
 
-        if (end_offset == 0)
+        if (end_offset == 0 || slot.subregion_ranges.empty())
         {
-            while (!copy_order_.empty())
-            {
-                if (FAILED(hr = flush_next_copy(error_out)))
-                    return hr;
-            }
-            if (packet_callback_)
-            {
-                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nullptr, 0);
-                return S_OK;
-            }
-            return muxer_.write_video_frame(nullptr, 0, slot.frame_index, slot.is_idr, error_out);
+            error_out = L"D3D12 EncodeFrame produced an empty bitstream";
+            return E_FAIL;
         }
 
         hr = slot.copy_allocator->Reset();
@@ -1814,14 +1927,13 @@ namespace fve
             return S_OK;
 
         const uint32_t slot_idx = copy_order_.front();
+        copy_order_.pop_front();
         auto& slot = slots_[slot_idx];
+        slot.pending_copy = false;
 
         HRESULT hr = wait_fence(copy_fence_.Get(), copy_event_, slot.copy_fence_value, error_out);
         if (FAILED(hr))
             return hr;
-
-        copy_order_.pop_front();
-        slot.pending_copy = false;
 
         const D3D12_RANGE read_range{ .Begin = 0, .End = slot.copy_bytes };
         void* mapped = nullptr;
@@ -1907,7 +2019,13 @@ namespace fve
     {
         if (!fence || value == 0)
             return S_OK;
-        if (fence->GetCompletedValue() >= value)
+        const uint64_t completed = fence->GetCompletedValue();
+        if (completed == UINT64_MAX)
+        {
+            error_out = L"D3D12 device was removed while waiting for fence";
+            return DXGI_ERROR_DEVICE_REMOVED;
+        }
+        if (completed >= value)
             return S_OK;
 
         if (const HRESULT hr = fence->SetEventOnCompletion(value, event_handle); FAILED(hr))
@@ -1916,10 +2034,23 @@ namespace fve
             return hr;
         }
 
-        if (const DWORD wait_result = WaitForSingleObject(event_handle, 30000); wait_result != WAIT_OBJECT_0)
+        const DWORD wait_result = WaitForSingleObject(event_handle, 30000);
+        if (wait_result == WAIT_TIMEOUT)
         {
             error_out = L"Timed out waiting for D3D12 fence";
             return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+        if (wait_result != WAIT_OBJECT_0)
+        {
+            const HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+            error_out = format_hr(L"WaitForSingleObject(D3D12 fence)", hr);
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+
+        if (fence->GetCompletedValue() == UINT64_MAX)
+        {
+            error_out = L"D3D12 device was removed while waiting for fence";
+            return DXGI_ERROR_DEVICE_REMOVED;
         }
 
         return S_OK;
