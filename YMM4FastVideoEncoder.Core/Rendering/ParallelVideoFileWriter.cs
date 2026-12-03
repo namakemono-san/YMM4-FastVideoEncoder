@@ -72,6 +72,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly Scene scene;
     private readonly RenderScheduler.Plan plan;
     private readonly ExportTiming timing;
+    private readonly bool useItemRenderCache;
     private readonly int width;
     private readonly int height;
     private readonly int pitch;
@@ -92,21 +93,25 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private Exception? workerError;
     private bool fallbackSequential;
     private ITimelineSource? fallbackSource;
+    private ItemRenderCache? fallbackCache;
     private ID2D1Bitmap1? fallbackTarget;
     private ID2D1Bitmap1? fallbackReadable;
     private byte[] fallbackPixels = [];
+    private long totalCacheHits;
+    private long totalCacheBakes;
     private bool disposed;
 
     public VideoFileWriterSupportedStreams SupportedStreams => VideoFileWriterSupportedStreams.Audio;
 
     public bool IsGpuDirect => gpuSlots is not null;
 
-    public ParallelVideoFileWriter(IVideoFileWriter innerWriter, Scene scene, RenderScheduler.Plan plan, ExportTiming timing)
+    public ParallelVideoFileWriter(IVideoFileWriter innerWriter, Scene scene, RenderScheduler.Plan plan, ExportTiming timing, bool useItemRenderCache)
     {
         this.innerWriter = innerWriter;
         this.scene = scene;
         this.plan = plan;
         this.timing = timing;
+        this.useItemRenderCache = useItemRenderCache;
         width = scene.Width;
         height = scene.Height;
         pitch = width * 4;
@@ -198,6 +203,12 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         try
         {
             StopWorkers();
+            if (fallbackCache is not null)
+            {
+                Interlocked.Add(ref totalCacheHits, fallbackCache.Hits);
+                Interlocked.Add(ref totalCacheBakes, fallbackCache.Bakes);
+            }
+
             DisposeOwnedResources();
 
             var muxStart = Stopwatch.GetTimestamp();
@@ -213,6 +224,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         }
         finally
         {
+            if (useItemRenderCache)
+                Log.Default.Write($"[YMM4 Fast Video Encoder] 項目キャッシュ統計: hits={Volatile.Read(ref totalCacheHits)} bakes={Volatile.Read(ref totalCacheBakes)}");
             timing.WriteLog(status);
         }
     }
@@ -336,6 +349,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             if (!scene.TryCreateVideoSource(outputContext, out fallbackSource) || fallbackSource is null)
                 throw new InvalidOperationException("逐次フォールバック用のタイムラインを作成できませんでした。");
 
+            if (useItemRenderCache)
+                fallbackCache = new ItemRenderCache(width, height);
             fallbackTarget = outputContext.DeviceContext.CreateNotInitializedBitmap(width, height, BitmapOptions.Target | BitmapOptions.CannotDraw);
             if (innerWriter is not IVideoFileWriter3 { IsGpuFrameSupported: true })
                 fallbackReadable = outputContext.DeviceContext.CreateNotInitializedBitmap(width, height, BitmapOptions.CannotDraw | BitmapOptions.CpuRead);
@@ -343,6 +358,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
         var renderStart = Stopwatch.GetTimestamp();
         fallbackSource.Update(scene.Timeline.VideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
+        fallbackCache?.Attach(fallbackSource);
         RenderScheduler.Draw(outputContext.DeviceContext, fallbackTarget!, fallbackSource, origin);
         timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(renderStart));
 
@@ -386,6 +402,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 throw new InvalidOperationException("描画用のタイムラインを作成できませんでした。");
 
             using (source)
+            using (var cache = useItemRenderCache ? new ItemRenderCache(width, height) : null)
             {
                 var d2d = context.DeviceContext;
                 using var target = d2d.CreateNotInitializedBitmap(width, height, BitmapOptions.Target | BitmapOptions.CannotDraw);
@@ -419,6 +436,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
                         var renderStart = Stopwatch.GetTimestamp();
                         source.Update(videoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
+                        cache?.Attach(source);
                         RenderScheduler.Draw(d2d, target, source, origin);
                         localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
 
@@ -473,6 +491,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                     timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(0, localRenderTicks));
                 if (localTransferTicks > 0)
                     timing.Add(ExportTiming.Stage.Transfer, Stopwatch.GetElapsedTime(0, localTransferTicks));
+                if (cache is not null)
+                {
+                    Interlocked.Add(ref totalCacheHits, cache.Hits);
+                    Interlocked.Add(ref totalCacheBakes, cache.Bakes);
+                }
             }
         }
         catch (Exception ex) when (!cancellation.IsCancellationRequested)
@@ -513,7 +536,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             {
                 Task.WaitAll(workerTasks);
             }
-            catch
+            catch (AggregateException)
             {
             }
         }
@@ -523,6 +546,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     {
         fallbackReadable?.Dispose();
         fallbackTarget?.Dispose();
+        fallbackCache?.Dispose();
         fallbackSource?.Dispose();
         cpuReadableBitmap?.Dispose();
         cpuUploadTarget?.Dispose();

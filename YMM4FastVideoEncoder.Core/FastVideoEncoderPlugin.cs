@@ -1,6 +1,7 @@
 using System.Windows;
 using YMM4FastVideoEncoder.Core.Internals;
 using YMM4FastVideoEncoder.Core.Rendering;
+using YMM4FastVideoEncoder.Core.Settings;
 using YMM4FastVideoEncoder.Core.Views;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Plugin;
@@ -72,8 +73,9 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
 
         try
         {
-            var parallelWriter = new ParallelVideoFileWriter(innerWriter, scene, plan, timing);
-            Log.Default.Write($"[{Name}] 並列描画を開始します: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} writer={fallback.Name}");
+            var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
+            var parallelWriter = new ParallelVideoFileWriter(innerWriter, scene, plan, timing, useCache);
+            Log.Default.Write($"[{Name}] 並列描画を開始します: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} writer={fallback.Name}");
             return parallelWriter;
         }
         catch (Exception ex)
