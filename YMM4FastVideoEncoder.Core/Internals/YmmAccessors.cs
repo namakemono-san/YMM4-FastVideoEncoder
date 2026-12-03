@@ -169,6 +169,62 @@ internal static class YmmAccessors
         return false;
     }
 
+    public static bool IsTachieStatic(ISource source)
+    {
+        if (source.GetType().FullName != "YukkuriMovieMaker.Player.Video.Items.TachieSource")
+            return false;
+
+        var inner = TachieSourceInner(source);
+        if (inner is null)
+            return true;
+
+        var type = inner.GetType();
+        var typeName = type.FullName;
+        if (typeName == SimpleTachieSourceTypeName)
+            return GetPrivateField(type, inner, "videoSource") is null;
+
+        if (typeName == PsdTachieSourceTypeName)
+        {
+            var settings = GetPrivateField(type, inner, "normalizedPsdFileSettings")
+                ?? GetPrivateField(type, inner, "psdFileSettings");
+            if (settings is null)
+                return true;
+
+            var settingsType = settings.GetType();
+            return IsEmptyCollectionProperty(settingsType, settings, "EyeAnimations")
+                && IsEmptyCollectionProperty(settingsType, settings, "MouthAnimations")
+                && IsEmptyCollectionProperty(settingsType, settings, "MouthVowelAnimations");
+        }
+
+        if (typeName == AnimationTachieSourceTypeName)
+        {
+            if (GetPrivateField(type, inner, "isEmpty") as bool? == true)
+                return true;
+
+            var eyeParts = GetPrivateField(type, inner, "eyePartsCount") as int? ?? 0;
+            var mouthParts = GetPrivateField(type, inner, "mouthPartsCount") as int? ?? 0;
+            if (eyeParts > 1 || mouthParts > 1)
+                return false;
+
+            foreach (var fieldName in AnimationTachieLayerFields)
+            {
+                var layer = GetPrivateField(type, inner, fieldName);
+                if (layer is null)
+                    return false;
+                if (GetPrivateField(layer.GetType(), layer, "videoSource") is not null)
+                    return false;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsEmptyCollectionProperty(Type type, object instance, string propertyName)
+        => type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)?.GetValue(instance) is not ICollection collection
+            || collection.Count == 0;
+
     private static object? GetPrivateField(Type type, object instance, string name)
         => PrivateFieldCache.GetOrAdd(
             (type, name),
