@@ -40,13 +40,13 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
     {
         var fallback = FallbackWriters.Selected;
         var canUseD3D12 = CanUseBuiltInD3D12(path, videoInfo);
-        D3D12VideoEncoderSession.ProbeSummary d3d12Probe = default;
+        D3D12VideoEncoderSession.ProbeSummary encoderProbe = default;
         if (canUseD3D12)
         {
-            d3d12Probe = D3D12VideoEncoderSession.Probe(videoInfo);
-            if (!d3d12Probe.Supported)
+            encoderProbe = D3D12VideoEncoderSession.Probe(videoInfo);
+            if (!encoderProbe.Supported)
             {
-                Log.Default.Write($"[{Name}] D3D12エンコーダを利用できないため {fallback.Name} にフォールバックします: {d3d12Probe.Reason}");
+                Log.Default.Write($"[{Name}] D3D12エンコーダを利用できないため {fallback.Name} にフォールバックします: {encoderProbe.Reason}");
                 canUseD3D12 = false;
             }
         }
@@ -62,7 +62,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan);
                 if (sessionCount >= 2)
                 {
-                    var multiBackend = new EncoderBackend.D3D12H264(d3d12Probe.AdapterName);
+                    var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
                     var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo);
                     try
                     {
@@ -89,7 +89,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             }
         }
 
-        var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, d3d12Probe);
+        var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
         var timing = new ExportTiming(backend.TimingWriterId, videoInfo);
 
         if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video))

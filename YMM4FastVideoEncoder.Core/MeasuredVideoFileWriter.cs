@@ -6,15 +6,15 @@ namespace YMM4FastVideoEncoder.Core;
 
 internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming timing) : IVideoFileWriter
 {
-    protected IVideoFileWriter Writer { get; } = writer;
+    private IVideoFileWriter Writer { get; } = writer;
 
-    protected ExportTiming Timing { get; } = timing;
+    private ExportTiming Timing { get; } = timing;
 
     public static IVideoFileWriter Wrap(IVideoFileWriter writer, ExportTiming timing) => writer switch
     {
         IVideoFileWriter3 gpu => new GpuWriter(gpu, timing),
         IVideoFileWriter2 bitmap => new BitmapWriter(bitmap, timing),
-        _ => new MeasuredVideoFileWriter(writer, timing),
+        _ => new MeasuredVideoFileWriter(writer, timing)
     };
 
     public VideoFileWriterSupportedStreams SupportedStreams => Writer.SupportedStreams;

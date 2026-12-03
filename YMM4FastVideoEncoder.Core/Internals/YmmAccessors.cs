@@ -46,7 +46,7 @@ internal static class YmmAccessors
     private static readonly string[] AnimationTachieLayerFields =
     [
         "back3Layer", "back2Layer", "back1Layer", "bodyLayer", "complexionLayer", "hairLayer",
-        "mouthLayer", "eyeLayer", "eyebrowLayer", "opacityHair", "etc3Layer", "etc2Layer", "etc1Layer",
+        "mouthLayer", "eyeLayer", "eyebrowLayer", "opacityHair", "etc3Layer", "etc2Layer", "etc1Layer"
     ];
 
     public static bool IsMainViewModel(object? value) => value?.GetType().FullName == MainViewModelTypeName;
@@ -63,7 +63,7 @@ internal static class YmmAccessors
     public static CharacterLoadMode GetCharacterLoadMode()
         => CharacterSettingsLoadMode(GetCharacterSettingsDefault());
 
-    public static Task<Scenes> PrepareScenesAsync(YukkuriMovieMaker.Project.Project project)
+    public static Task<Scenes> PrepareScenesAsync(Project project)
         => CommandLinePrepareScenesAsync(null, project);
 
     public static IEnumerable<IAnimatable> GetAnimatables(Animatable animatable)
@@ -87,7 +87,7 @@ internal static class YmmAccessors
             var source = EffectedItemSourceGetSource(entry.Value);
             var devices = EffectedItemSourceDevices(entry.Value);
             var parentEffects = EffectedItemSourceParentEffectsProperty.GetValue(entry.Value) as ICollection;
-            yield return new(item, source, devices, parentEffects?.Count ?? 0);
+            yield return new TimelineResourceEntry(item, source, devices, parentEffects?.Count ?? 0);
         }
     }
 
@@ -114,59 +114,59 @@ internal static class YmmAccessors
         }
 
         var type = inner.GetType();
-        var typeName = type.FullName;
-        if (typeName == SimpleTachieSourceTypeName)
+        switch (type.FullName)
         {
-            if (GetPrivateField(type, inner, "videoSource") is not null)
-                return false;
-
-            var hash = new HashCode();
-            hash.Add(1);
-            hash.Add(GetPrivateField(type, inner, "isEmptyOutput") as bool? ?? false);
-            hash.Add(GetPrivateField(type, inner, "filePath") as string);
-            stateHash = hash.ToHashCode();
-            return true;
-        }
-
-        if (typeName == PsdTachieSourceTypeName)
-        {
-            var hash = new HashCode();
-            hash.Add(2);
-            hash.Add(GetPrivateField(type, inner, "isCleared") as bool? ?? false);
-            var bitmap = GetPrivateField(type, inner, "bitmap") as ID2D1Bitmap;
-            hash.Add(bitmap?.NativePointer ?? nint.Zero);
-            stateHash = hash.ToHashCode();
-            return true;
-        }
-
-        if (typeName == AnimationTachieSourceTypeName)
-        {
-            var hash = new HashCode();
-            hash.Add(3);
-            var isEmpty = GetPrivateField(type, inner, "isEmpty") as bool? ?? false;
-            hash.Add(isEmpty);
-            if (!isEmpty)
+            case SimpleTachieSourceTypeName:
             {
-                foreach (var fieldName in AnimationTachieLayerFields)
-                {
-                    var layer = GetPrivateField(type, inner, fieldName);
-                    if (layer is null)
-                        return false;
+                if (GetPrivateField(type, inner, "videoSource") is not null)
+                    return false;
 
-                    var layerType = layer.GetType();
-                    if (GetPrivateField(layerType, layer, "videoSource") is not null)
-                        return false;
-
-                    hash.Add(GetPrivateField(layerType, layer, "loadedFilePath") as string);
-                    hash.Add(GetPrivateField(layerType, layer, "opacity") as double? ?? 1.0);
-                }
+                var hash = new HashCode();
+                hash.Add(1);
+                hash.Add(GetPrivateField(type, inner, "isEmptyOutput") as bool? ?? false);
+                hash.Add(GetPrivateField(type, inner, "filePath") as string);
+                stateHash = hash.ToHashCode();
+                return true;
             }
+            case PsdTachieSourceTypeName:
+            {
+                var hash = new HashCode();
+                hash.Add(2);
+                hash.Add(GetPrivateField(type, inner, "isCleared") as bool? ?? false);
+                var bitmap = GetPrivateField(type, inner, "bitmap") as ID2D1Bitmap;
+                hash.Add(bitmap?.NativePointer ?? nint.Zero);
+                stateHash = hash.ToHashCode();
+                return true;
+            }
+            case AnimationTachieSourceTypeName:
+            {
+                var hash = new HashCode();
+                hash.Add(3);
+                var isEmpty = GetPrivateField(type, inner, "isEmpty") as bool? ?? false;
+                hash.Add(isEmpty);
+                if (!isEmpty)
+                {
+                    foreach (var fieldName in AnimationTachieLayerFields)
+                    {
+                        var layer = GetPrivateField(type, inner, fieldName);
+                        if (layer is null)
+                            return false;
 
-            stateHash = hash.ToHashCode();
-            return true;
+                        var layerType = layer.GetType();
+                        if (GetPrivateField(layerType, layer, "videoSource") is not null)
+                            return false;
+
+                        hash.Add(GetPrivateField(layerType, layer, "loadedFilePath") as string);
+                        hash.Add(GetPrivateField(layerType, layer, "opacity") as double? ?? 1.0);
+                    }
+                }
+
+                stateHash = hash.ToHashCode();
+                return true;
+            }
+            default:
+                return false;
         }
-
-        return false;
     }
 
     public static bool IsTachieStatic(ISource source)
@@ -179,46 +179,46 @@ internal static class YmmAccessors
             return true;
 
         var type = inner.GetType();
-        var typeName = type.FullName;
-        if (typeName == SimpleTachieSourceTypeName)
-            return GetPrivateField(type, inner, "videoSource") is null;
-
-        if (typeName == PsdTachieSourceTypeName)
+        switch (type.FullName)
         {
-            var settings = GetPrivateField(type, inner, "normalizedPsdFileSettings")
-                ?? GetPrivateField(type, inner, "psdFileSettings");
-            if (settings is null)
-                return true;
-
-            var settingsType = settings.GetType();
-            return IsEmptyCollectionProperty(settingsType, settings, "EyeAnimations")
-                && IsEmptyCollectionProperty(settingsType, settings, "MouthAnimations")
-                && IsEmptyCollectionProperty(settingsType, settings, "MouthVowelAnimations");
-        }
-
-        if (typeName == AnimationTachieSourceTypeName)
-        {
-            if (GetPrivateField(type, inner, "isEmpty") as bool? == true)
-                return true;
-
-            var eyeParts = GetPrivateField(type, inner, "eyePartsCount") as int? ?? 0;
-            var mouthParts = GetPrivateField(type, inner, "mouthPartsCount") as int? ?? 0;
-            if (eyeParts > 1 || mouthParts > 1)
-                return false;
-
-            foreach (var fieldName in AnimationTachieLayerFields)
+            case SimpleTachieSourceTypeName:
+                return GetPrivateField(type, inner, "videoSource") is null;
+            case PsdTachieSourceTypeName:
             {
-                var layer = GetPrivateField(type, inner, fieldName);
-                if (layer is null)
-                    return false;
-                if (GetPrivateField(layer.GetType(), layer, "videoSource") is not null)
-                    return false;
+                var settings = GetPrivateField(type, inner, "normalizedPsdFileSettings")
+                    ?? GetPrivateField(type, inner, "psdFileSettings");
+                if (settings is null)
+                    return true;
+
+                var settingsType = settings.GetType();
+                return IsEmptyCollectionProperty(settingsType, settings, "EyeAnimations")
+                    && IsEmptyCollectionProperty(settingsType, settings, "MouthAnimations")
+                    && IsEmptyCollectionProperty(settingsType, settings, "MouthVowelAnimations");
             }
+            case AnimationTachieSourceTypeName:
+            {
+                if (GetPrivateField(type, inner, "isEmpty") as bool? == true)
+                    return true;
 
-            return true;
+                var eyeParts = GetPrivateField(type, inner, "eyePartsCount") as int? ?? 0;
+                var mouthParts = GetPrivateField(type, inner, "mouthPartsCount") as int? ?? 0;
+                if (eyeParts > 1 || mouthParts > 1)
+                    return false;
+
+                foreach (var fieldName in AnimationTachieLayerFields)
+                {
+                    var layer = GetPrivateField(type, inner, fieldName);
+                    if (layer is null)
+                        return false;
+                    if (GetPrivateField(layer.GetType(), layer, "videoSource") is not null)
+                        return false;
+                }
+
+                return true;
+            }
+            default:
+                return false;
         }
-
-        return false;
     }
 
     private static bool IsEmptyCollectionProperty(Type type, object instance, string propertyName)
@@ -263,7 +263,7 @@ internal static class YmmAccessors
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "PrepareScenesAsync")]
     private static extern Task<Scenes> CommandLinePrepareScenesAsync(
         [UnsafeAccessorType(CommandLineEncoderType)] object? _,
-        YukkuriMovieMaker.Project.Project project);
+        Project project);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_CharacterLoadMode")]
     private static extern CharacterLoadMode CharacterSettingsLoadMode([UnsafeAccessorType(CharacterSettingsType)] object settings);

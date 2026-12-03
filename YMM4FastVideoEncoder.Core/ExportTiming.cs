@@ -12,32 +12,32 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo)
         Render,
         Transfer,
         EncodeWait,
-        Mux,
+        Mux
     }
 
-    private readonly long startedAt = Stopwatch.GetTimestamp();
-    private readonly TimeSpan?[] stages = new TimeSpan?[Enum.GetValues<Stage>().Length];
-    private readonly Lock gate = new();
+    private readonly long _startedAt = Stopwatch.GetTimestamp();
+    private readonly TimeSpan?[] _stages = new TimeSpan?[Enum.GetValues<Stage>().Length];
+    private readonly Lock _gate = new();
 
     public void Add(Stage stage, TimeSpan elapsed)
     {
-        lock (gate)
+        lock (_gate)
         {
             var index = (int)stage;
-            stages[index] = stages[index].GetValueOrDefault() + elapsed;
+            _stages[index] = _stages[index].GetValueOrDefault() + elapsed;
         }
     }
 
     public void WriteLog(string status)
     {
-        var total = Stopwatch.GetElapsedTime(startedAt);
+        var total = Stopwatch.GetElapsedTime(_startedAt);
         string message;
-        lock (gate)
+        lock (_gate)
         {
-            var render = Format(stages[(int)Stage.Render]);
-            var transfer = Format(stages[(int)Stage.Transfer]);
-            var encodeWait = Format(stages[(int)Stage.EncodeWait]);
-            var mux = Format(stages[(int)Stage.Mux]);
+            var render = Format(_stages[(int)Stage.Render]);
+            var transfer = Format(_stages[(int)Stage.Transfer]);
+            var encodeWait = Format(_stages[(int)Stage.EncodeWait]);
+            var mux = Format(_stages[(int)Stage.Mux]);
             message = FormattableString.Invariant($"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={render} transfer_ms={transfer} encode_wait_ms={encodeWait} mux_ms={mux} total_ms={Format(total)}");
         }
 

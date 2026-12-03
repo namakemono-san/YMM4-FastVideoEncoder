@@ -8,23 +8,23 @@ namespace YMM4FastVideoEncoder.Core.Views;
 
 internal sealed class VideoConfigView : UserControl
 {
-    private readonly ContentControl fallbackView = new();
-    private readonly string projectName;
-    private readonly VideoInfo videoInfo;
-    private readonly int length;
+    private readonly ContentControl _fallbackView = new();
+    private readonly string _projectName;
+    private readonly VideoInfo _videoInfo;
+    private readonly int _length;
 
     public VideoConfigView(string projectName, VideoInfo videoInfo, int length)
     {
-        this.projectName = projectName;
-        this.videoInfo = videoInfo;
-        this.length = length;
+        _projectName = projectName;
+        _videoInfo = videoInfo;
+        _length = length;
 
         var selector = new ComboBox
         {
             ItemsSource = FallbackWriters.Candidates,
             DisplayMemberPath = nameof(IVideoFileWriterPlugin.Name),
             SelectedItem = FallbackWriters.Selected,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
         selector.SelectionChanged += (_, _) =>
         {
@@ -44,7 +44,7 @@ internal sealed class VideoConfigView : UserControl
         {
             Content = "内蔵ハードウェアエンコーダを使う（D3D12 H.264）",
             IsChecked = FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder,
-            Margin = new Thickness(0, 4, 0, 2),
+            Margin = new Thickness(0, 4, 0, 2)
         };
         encoderCheckBox.Checked += (_, _) => SetUseBuiltInD3D12Encoder(true);
         encoderCheckBox.Unchecked += (_, _) => SetUseBuiltInD3D12Encoder(false);
@@ -53,7 +53,7 @@ internal sealed class VideoConfigView : UserControl
         {
             Content = "項目単位の描画キャッシュを使う（オフで完全一致モード）",
             IsChecked = FastVideoEncoderSettings.Default.UseItemRenderCache,
-            Margin = new Thickness(0, 2, 0, 4),
+            Margin = new Thickness(0, 2, 0, 4)
         };
         cacheCheckBox.Checked += (_, _) => SetUseItemRenderCache(true);
         cacheCheckBox.Unchecked += (_, _) => SetUseItemRenderCache(false);
@@ -62,7 +62,7 @@ internal sealed class VideoConfigView : UserControl
         panel.Children.Add(row);
         panel.Children.Add(encoderCheckBox);
         panel.Children.Add(cacheCheckBox);
-        panel.Children.Add(fallbackView);
+        panel.Children.Add(_fallbackView);
         Content = panel;
 
         ShowFallbackView(FallbackWriters.Selected);
@@ -83,5 +83,5 @@ internal sealed class VideoConfigView : UserControl
     }
 
     private void ShowFallbackView(IVideoFileWriterPlugin plugin)
-        => fallbackView.Content = plugin.GetVideoConfigView(projectName, videoInfo, length);
+        => _fallbackView.Content = plugin.GetVideoConfigView(_projectName, _videoInfo, _length);
 }

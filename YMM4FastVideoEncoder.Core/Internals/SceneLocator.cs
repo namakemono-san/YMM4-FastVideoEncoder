@@ -13,21 +13,17 @@ internal static class SceneLocator
         try
         {
             var app = Application.Current;
-            if (app is not null)
-            {
-                var guiScene = app.Dispatcher.Invoke(() => FindInWindows(app, videoInfo));
-                if (guiScene is not null)
-                    return new(guiScene, string.Empty);
-            }
+            var guiScene = app?.Dispatcher.Invoke(() => FindInWindows(app, videoInfo));
+            if (guiScene is not null)
+                return new Result(guiScene, string.Empty);
 
-            if (TryLoadFromCommandLine(videoInfo, out var cliScene, out var cliReason))
-                return new(cliScene, string.Empty);
-
-            return new(null, cliReason ?? "書き出し中のシーンが見つかりません");
+            return TryLoadFromCommandLine(videoInfo, out var cliScene, out var cliReason)
+                ? new Result(cliScene, string.Empty)
+                : new Result(null, cliReason ?? "書き出し中のシーンが見つかりません");
         }
         catch (Exception ex)
         {
-            return new(null, $"{ex.GetType().Name}: {ex.Message}");
+            return new Result(null, $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -53,7 +49,7 @@ internal static class SceneLocator
             return false;
         }
 
-        var project = YukkuriMovieMaker.Json.Json.Load<YukkuriMovieMaker.Project.Project>(fullPath);
+        var project = YukkuriMovieMaker.Json.Json.Load<Project>(fullPath);
         if (project is null)
         {
             reason = $"プロジェクトの読み込みに失敗しました: {fullPath}";

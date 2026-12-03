@@ -18,7 +18,7 @@ internal static class FallbackWriters
             var candidates = Candidates;
             return Find(candidates, FastVideoEncoderSettings.Default.FallbackPluginTypeName)
                 ?? Find(candidates, FastVideoEncoderSettings.DefaultFallbackPluginTypeName)
-                ?? candidates.FirstOrDefault()
+                ?? (candidates.Count > 0 ? candidates[0] : null)
                 ?? throw new InvalidOperationException("ファイルを書き出せる出力プラグインが見つかりません。");
         }
     }
