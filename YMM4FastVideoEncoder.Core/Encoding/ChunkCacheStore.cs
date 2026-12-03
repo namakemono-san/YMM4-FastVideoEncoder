@@ -362,7 +362,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             }
 
             if (!Directory.Exists(fullPath))
-                return null;
+                return $"M|{fullPath}";
 
             var entries = new List<string>();
             foreach (var file in Directory.EnumerateFiles(fullPath, "*", SearchOption.AllDirectories))

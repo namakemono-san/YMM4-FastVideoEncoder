@@ -83,7 +83,9 @@ public class ChunkCacheStoreTests
             var psdImageItem = new ImageItem { Frame = 0, Length = 240, FilePath = tempPsd };
             var voiceItem = new VoiceItem { Frame = 0, Length = 240, Hatsuon = tempVoice };
             var tachieItem = new TachieItem { Frame = 0, Length = 240 };
-            var scene = CreateScene(videoInfo, textItem, imageItem, psdImageItem, voiceItem, tachieItem);
+            var missingFile = Path.Combine(tempDir, "later.png");
+            var missingImage = new ImageItem { Frame = 0, Length = 240, FilePath = missingFile };
+            var scene = CreateScene(videoInfo, textItem, imageItem, psdImageItem, voiceItem, tachieItem, missingImage);
             byte[] sps = [0x00, 0x00, 0x00, 0x01, 0x67];
 
             var ctx1 = CreateContext(scene, videoInfo, sps);
@@ -91,10 +93,15 @@ public class ChunkCacheStoreTests
             Assert.True(ctx1.TryComputeChunkKey(0, 120, 0, out var key1Repeat));
             Assert.Equal(key1, key1Repeat);
 
+            File.WriteAllBytes(missingFile, [9, 8, 7]);
+            var ctxMissingCreated = CreateContext(scene, videoInfo, sps);
+            Assert.True(ctxMissingCreated.TryComputeChunkKey(0, 120, 0, out var keyAfterMissingCreated));
+            Assert.NotEqual(key1, keyAfterMissingCreated);
+
             textItem.Text = "world";
             var ctx2 = CreateContext(scene, videoInfo, sps);
             Assert.True(ctx2.TryComputeChunkKey(0, 120, 0, out var keyAfterTextEdit));
-            Assert.NotEqual(key1, keyAfterTextEdit);
+            Assert.NotEqual(keyAfterMissingCreated, keyAfterTextEdit);
 
             File.WriteAllBytes(tempFile, [1, 2, 3, 4, 5, 6]);
             File.SetLastWriteTimeUtc(tempFile, DateTime.UtcNow.AddSeconds(10));
