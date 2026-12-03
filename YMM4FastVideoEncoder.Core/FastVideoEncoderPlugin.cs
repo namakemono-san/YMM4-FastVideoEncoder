@@ -39,7 +39,57 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
     public IVideoFileWriter CreateVideoFileWriter(string path, VideoInfo videoInfo)
     {
         var fallback = FallbackWriters.Selected;
-        var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback);
+        var canUseD3D12 = CanUseBuiltInD3D12(path, videoInfo);
+        D3D12VideoEncoderSession.ProbeSummary d3d12Probe = default;
+        if (canUseD3D12)
+        {
+            d3d12Probe = D3D12VideoEncoderSession.Probe(videoInfo);
+            if (!d3d12Probe.Supported)
+            {
+                Log.Default.Write($"[{Name}] D3D12エンコーダを利用できないため {fallback.Name} にフォールバックします: {d3d12Probe.Reason}");
+                canUseD3D12 = false;
+            }
+        }
+
+        SceneLocator.Result? cachedSceneProbe = null;
+        if (canUseD3D12)
+        {
+            cachedSceneProbe = SceneLocator.Probe(videoInfo);
+            if (cachedSceneProbe.Value.Scene is { } scene)
+            {
+                var (start, end) = ResolveEncodeRange(scene);
+                var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
+                var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan);
+                if (sessionCount >= 2)
+                {
+                    var multiBackend = new EncoderBackend.D3D12H264(d3d12Probe.AdapterName);
+                    var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo);
+                    try
+                    {
+                        var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
+                        var multiWriter = new ParallelD3D12VideoFileWriter(
+                            path,
+                            videoInfo,
+                            scene,
+                            start,
+                            end,
+                            sessionCount,
+                            multiChunks,
+                            multiTiming,
+                            useCache);
+                        Log.Default.Write($"[{Name}] 内蔵エンコーダを使用します: {multiBackend.DisplayName} (multi-session x{sessionCount})");
+                        Log.Default.Write($"[{Name}] 並列描画＋並列エンコードを開始します: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
+                        return multiWriter;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Default.Write($"[{Name}] D3D12マルチセッションの初期化に失敗したため単一セッションにフォールバックします。", ex);
+                    }
+                }
+            }
+        }
+
+        var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, d3d12Probe);
         var timing = new ExportTiming(backend.TimingWriterId, videoInfo);
 
         if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video))
@@ -51,27 +101,27 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
-        var probe = SceneLocator.Probe(videoInfo);
-        if (probe.Scene is not { } scene)
+        var probe = cachedSceneProbe ?? SceneLocator.Probe(videoInfo);
+        if (probe.Scene is not { } parallelScene)
         {
             Log.Default.Write($"[{Name}] {backend.DisplayName} で書き出します: {probe.Reason}");
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
-        var (start, end) = ResolveEncodeRange(scene);
+        var (rangeStart, rangeEnd) = ResolveEncodeRange(parallelScene);
         var supportsBitmapWriter = innerWriter is IVideoFileWriter2;
-        var plan = RenderScheduler.CreatePlan(scene, start, end, supportsBitmapWriter);
+        var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
         if (plan.Workers < 2)
         {
-            Log.Default.Write($"[{Name}] 並列対象外のため {backend.DisplayName} で逐次書き出しします ({end - start}フレーム)");
+            Log.Default.Write($"[{Name}] 並列対象外のため {backend.DisplayName} で逐次書き出しします ({rangeEnd - rangeStart}フレーム)");
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
         try
         {
             var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
-            var parallelWriter = new ParallelVideoFileWriter(innerWriter, scene, plan, timing, useCache);
-            Log.Default.Write($"[{Name}] 並列描画を開始します: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
+            var parallelWriter = new ParallelVideoFileWriter(innerWriter, parallelScene, plan, timing, useCache);
+            Log.Default.Write($"[{Name}] 並列描画を開始します: {parallelScene.Width}x{parallelScene.Height} {parallelScene.FPS}fps frames={rangeStart}..{rangeEnd} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
             return parallelWriter;
         }
         catch (Exception ex)
@@ -81,33 +131,33 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         }
     }
 
-    private (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(string path, VideoInfo videoInfo, IVideoFileWriterPlugin fallback)
+    private static bool CanUseBuiltInD3D12(string path, VideoInfo videoInfo)
     {
         var ext = Path.GetExtension(path);
-        var canUseD3D12 = FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
+        return FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
             && RenderScheduler.HasEvenDimensions(videoInfo)
             && (string.IsNullOrEmpty(ext) || string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase));
+    }
 
-        if (canUseD3D12)
+    private (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(
+        string path,
+        VideoInfo videoInfo,
+        IVideoFileWriterPlugin fallback,
+        bool canUseD3D12,
+        D3D12VideoEncoderSession.ProbeSummary probe)
+    {
+        if (canUseD3D12 && probe.Supported)
         {
-            var probe = D3D12VideoEncoderSession.Probe(videoInfo);
-            if (probe.Supported)
+            try
             {
-                try
-                {
-                    var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
-                    var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
-                    Log.Default.Write($"[{Name}] 内蔵エンコーダを使用します: {session.Backend.DisplayName}");
-                    return (writer, session.Backend);
-                }
-                catch (Exception ex)
-                {
-                    Log.Default.Write($"[{Name}] 内蔵D3D12エンコーダの初期化に失敗したため {fallback.Name} にフォールバックします。", ex);
-                }
+                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
+                var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
+                Log.Default.Write($"[{Name}] 内蔵エンコーダを使用します: {session.Backend.DisplayName}");
+                return (writer, session.Backend);
             }
-            else
+            catch (Exception ex)
             {
-                Log.Default.Write($"[{Name}] D3D12エンコーダを利用できないため {fallback.Name} にフォールバックします: {probe.Reason}");
+                Log.Default.Write($"[{Name}] 内蔵D3D12エンコーダの初期化に失敗したため {fallback.Name} にフォールバックします。", ex);
             }
         }
 

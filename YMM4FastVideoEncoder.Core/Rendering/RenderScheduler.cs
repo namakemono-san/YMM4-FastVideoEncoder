@@ -18,7 +18,9 @@ internal static class RenderScheduler
         int WindowSize,
         bool UseGpuRing,
         bool HasVideoItems,
-        IReadOnlyList<(int Start, int End)> Chunks);
+        IReadOnlyList<(int Start, int End)> Chunks,
+        int[] VideoBoundaries,
+        ulong AvailableVramBytes);
 
     private const int MinParallelFrames = 30;
     private const int MinGpuSlotsPerWorker = 4;
@@ -32,18 +34,18 @@ internal static class RenderScheduler
     {
         var frameCount = end - start;
         if (frameCount < MinParallelFrames || !HasEvenDimensions(scene.Timeline.VideoInfo))
-            return new(start, end, 1, 1, false, false, [(start, end)]);
+            return new(start, end, 1, 1, false, false, [(start, end)], [], 0);
 
         var (hasVideoItems, videoBoundaries, maxConcurrentEffects) = AnalyzeTimeline(scene.Timeline, start, end);
         if (maxConcurrentEffects >= GpuSaturatedEffectThreshold)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, 0);
 
         if (hasVideoItems && maxConcurrentEffects < 4)
-            return new(start, end, 1, 1, false, true, [(start, end)]);
+            return new(start, end, 1, 1, false, true, [(start, end)], videoBoundaries, 0);
 
         var cpuLimit = Math.Min(4, Math.Min(frameCount, Math.Max(1, Environment.ProcessorCount / 2)));
         if (cpuLimit < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, 0);
 
         var availableVram = QueryAvailableVramBytes();
         var frameBytes = (ulong)scene.Width * (ulong)scene.Height * 4UL;
@@ -52,7 +54,7 @@ internal static class RenderScheduler
             ? (int)Math.Clamp(availableVram / 2UL / workerReserveBytes, 1UL, (ulong)cpuLimit)
             : 1;
         if (vramWorkers < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, availableVram);
 
         var gpuRingBudget = availableVram / 5UL;
         var maxGpuWindow = supportsBitmapWriter && frameBytes > 0
@@ -101,9 +103,30 @@ internal static class RenderScheduler
         var chunks = CreateChunks(start, end, chunkFrames, videoBoundaries);
         workers = Math.Min(workers, chunks.Count);
         if (workers < 2)
-            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)], videoBoundaries, availableVram);
 
-        return new(start, end, workers, windowSize, useGpuRing, hasVideoItems, chunks);
+        return new(start, end, workers, windowSize, useGpuRing, hasVideoItems, chunks, videoBoundaries, availableVram);
+    }
+
+    public static (int SessionCount, List<(int Start, int End)> Chunks) CreateMultiSessionD3D12Plan(Scene scene, Plan plan)
+    {
+        var frameCount = plan.End - plan.Start;
+        if (plan.Workers < 2 || frameCount < 120)
+            return (1, [(plan.Start, plan.End)]);
+
+        const ulong bytesPerSession = 160UL * 1024 * 1024;
+        var vramSessions = plan.AvailableVramBytes > bytesPerSession * 2
+            ? (int)Math.Clamp(plan.AvailableVramBytes / 3UL / bytesPerSession, 1UL, 2UL)
+            : 1;
+        var sessionCount = Math.Min(plan.Workers, vramSessions);
+        if (sessionCount < 2)
+            return (1, [(plan.Start, plan.End)]);
+
+        var maxGop = Math.Clamp(scene.FPS * 2, 60, 120);
+        var chunkFrames = Math.Clamp(frameCount / (sessionCount * 2), 30, maxGop);
+        var chunks = CreateChunks(plan.Start, plan.End, chunkFrames, plan.VideoBoundaries);
+        sessionCount = Math.Min(sessionCount, chunks.Count);
+        return sessionCount >= 2 ? (sessionCount, chunks) : (1, [(plan.Start, plan.End)]);
     }
 
     public static List<(int Start, int End)> CreateChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)

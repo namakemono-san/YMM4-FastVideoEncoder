@@ -110,6 +110,56 @@ internal static unsafe class NativeEncoderInterop
     internal static extern void FveDestroyEncoder(nint handle);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveCreateD3D12H264PacketEncoder(
+        in FveEncoderConfig config,
+        delegate* unmanaged[Cdecl]<nint, ulong, int, byte*, uint, void> callback,
+        nint userData,
+        byte* outSpsPps,
+        uint spsPpsCapacity,
+        out uint outSpsPpsSize,
+        out uint outProfileIdc,
+        out uint outLevelIdc,
+        out nint outHandle);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveBeginChunk(
+        nint handle,
+        ulong startFrameIndex,
+        uint idrPicId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveFlushChunk(nint handle);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveCreateMp4Muxer(
+        in FveEncoderConfig config,
+        byte* spsPps,
+        uint spsPpsSize,
+        uint profileIdc,
+        uint levelIdc,
+        out nint outMuxer);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveMuxerWriteVideoPacket(
+        nint muxer,
+        byte* data,
+        uint size,
+        ulong frameIndex,
+        int isIdr);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveMuxerWriteAudioFloat(
+        nint muxer,
+        float* samples,
+        uint sampleCount);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int FveMuxerFinalize(nint muxer);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern void FveDestroyMp4Muxer(nint muxer);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern uint FveGetLastErrorMessage(char* buffer, uint bufferChars);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
