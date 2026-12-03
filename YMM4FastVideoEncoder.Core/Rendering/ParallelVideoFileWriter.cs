@@ -4,6 +4,7 @@ using Vortice.DCommon;
 using Vortice.Direct2D1;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
+using YMM4FastVideoEncoder.Core.Encoding;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Plugin.FileWriter;
@@ -140,7 +141,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 try
                 {
                     gpuSlots = CreateGpuSlots(outputDevices, outputContext, plan.WindowSize, width, height);
-                    if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true })
+                    if (innerWriter is NativeEncoderVideoFileWriter)
+                    {
+                    }
+                    else if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true })
                     {
                         var lastDesc = new Texture2DDescription
                         {
@@ -375,7 +379,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private void WriteDuplicateFrameToInner()
     {
         var encodeStart = Stopwatch.GetTimestamp();
-        if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true } gpuWriter)
+        if (innerWriter is NativeEncoderVideoFileWriter nativeWriter)
+        {
+            nativeWriter.WriteDuplicateVideo();
+        }
+        else if (innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true } gpuWriter)
         {
             var bitmap = gpuSlots is not null ? lastGpuBitmap! : cpuUploadTarget!;
             gpuWriter.WriteVideo(bitmap);

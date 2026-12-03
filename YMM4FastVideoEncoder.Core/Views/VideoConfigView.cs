@@ -40,22 +40,39 @@ internal sealed class VideoConfigView : UserControl
         Grid.SetColumn(selector, 1);
         row.Children.Add(selector);
 
+        var encoderCheckBox = new CheckBox
+        {
+            Content = "内蔵ハードウェアエンコーダを使う（D3D12 H.264）",
+            IsChecked = FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder,
+            Margin = new Thickness(0, 4, 0, 2),
+        };
+        encoderCheckBox.Checked += (_, _) => SetUseBuiltInD3D12Encoder(true);
+        encoderCheckBox.Unchecked += (_, _) => SetUseBuiltInD3D12Encoder(false);
+
         var cacheCheckBox = new CheckBox
         {
             Content = "項目単位の描画キャッシュを使う（オフで完全一致モード）",
             IsChecked = FastVideoEncoderSettings.Default.UseItemRenderCache,
-            Margin = new Thickness(0, 4, 0, 4),
+            Margin = new Thickness(0, 2, 0, 4),
         };
         cacheCheckBox.Checked += (_, _) => SetUseItemRenderCache(true);
         cacheCheckBox.Unchecked += (_, _) => SetUseItemRenderCache(false);
 
         var panel = new StackPanel();
         panel.Children.Add(row);
+        panel.Children.Add(encoderCheckBox);
         panel.Children.Add(cacheCheckBox);
         panel.Children.Add(fallbackView);
         Content = panel;
 
         ShowFallbackView(FallbackWriters.Selected);
+    }
+
+    private static void SetUseBuiltInD3D12Encoder(bool value)
+    {
+        var settings = FastVideoEncoderSettings.Default;
+        settings.UseBuiltInD3D12Encoder = value;
+        settings.Save();
     }
 
     private static void SetUseItemRenderCache(bool value)
