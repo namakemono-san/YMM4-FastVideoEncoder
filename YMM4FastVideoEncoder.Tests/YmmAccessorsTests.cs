@@ -16,7 +16,9 @@ public class YmmAccessorsTests
         mainViewModel.GetType().GetField("model", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(mainViewModel, mainModel);
 
         Assert.True(YmmAccessors.IsMainViewModel(mainViewModel));
-        var exception = Record.Exception(() => YmmAccessors.CreateScene(mainViewModel));
-        Assert.Null(exception);
+        Assert.Null(Record.Exception(() => YmmAccessors.CreateScene(mainViewModel)));
+        Assert.True(YmmAccessors.TryParseCommandLineArguments(["--encode", "sample.ymmp"], out var inputPath, out _));
+        Assert.Equal("sample.ymmp", inputPath);
+        Assert.Null(Record.Exception(() => YmmAccessors.GetCharacterLoadMode()));
     }
 }
