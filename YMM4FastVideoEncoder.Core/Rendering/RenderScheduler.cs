@@ -1,0 +1,224 @@
+using System.Numerics;
+using Vortice.Direct2D1;
+using Vortice.DXGI;
+using Vortice.Mathematics;
+using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Project;
+using YukkuriMovieMaker.Project.Items;
+
+namespace YMM4FastVideoEncoder.Core.Rendering;
+
+internal static class RenderScheduler
+{
+    internal sealed record Plan(
+        int Start,
+        int End,
+        int Workers,
+        int WindowSize,
+        bool UseGpuRing,
+        bool HasVideoItems,
+        IReadOnlyList<(int Start, int End)> Chunks);
+
+    private const int MinParallelFrames = 30;
+    private const int MinGpuSlotsPerWorker = 4;
+    private const int MaxGpuRingSlots = 48;
+    private const int GpuSaturatedEffectThreshold = 24;
+
+    public static bool HasEvenDimensions(VideoInfo videoInfo)
+        => videoInfo.Width > 0 && videoInfo.Height > 0 && (videoInfo.Width & 1) == 0 && (videoInfo.Height & 1) == 0;
+
+    public static Plan CreatePlan(Scene scene, int start, int end, bool supportsBitmapWriter)
+    {
+        var frameCount = end - start;
+        if (frameCount < MinParallelFrames || !HasEvenDimensions(scene.Timeline.VideoInfo))
+            return new(start, end, 1, 1, false, false, [(start, end)]);
+
+        var (hasVideoItems, videoBoundaries, maxConcurrentEffects) = AnalyzeTimeline(scene.Timeline, start, end);
+        if (maxConcurrentEffects >= GpuSaturatedEffectThreshold)
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+
+        if (hasVideoItems && maxConcurrentEffects < 4)
+            return new(start, end, 1, 1, false, true, [(start, end)]);
+
+        var cpuLimit = Math.Min(4, Math.Min(frameCount, Math.Max(1, Environment.ProcessorCount / 2)));
+        if (cpuLimit < 2)
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+
+        var availableVram = QueryAvailableVramBytes();
+        var frameBytes = (ulong)scene.Width * (ulong)scene.Height * 4UL;
+        var workerReserveBytes = Math.Max(128UL * 1024 * 1024, frameBytes * 8UL);
+        var vramWorkers = availableVram > workerReserveBytes
+            ? (int)Math.Clamp(availableVram / 2UL / workerReserveBytes, 1UL, (ulong)cpuLimit)
+            : 1;
+        if (vramWorkers < 2)
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+
+        var gpuRingBudget = availableVram / 5UL;
+        var maxGpuWindow = supportsBitmapWriter && frameBytes > 0
+            ? (int)Math.Min((ulong)MaxGpuRingSlots, gpuRingBudget / frameBytes)
+            : 0;
+
+        var workers = vramWorkers;
+        bool useGpuRing;
+        int windowSize;
+        int chunkFrames;
+
+        if (hasVideoItems)
+        {
+            var preferredChunk = Math.Clamp(scene.FPS, 30, 120);
+            if (supportsBitmapWriter && maxGpuWindow >= workers * 16)
+            {
+                useGpuRing = true;
+                windowSize = Math.Min(frameCount, maxGpuWindow);
+                chunkFrames = Math.Max(16, windowSize / workers);
+            }
+            else
+            {
+                useGpuRing = false;
+                chunkFrames = Math.Min(preferredChunk, Math.Max(16, frameCount / workers));
+                windowSize = Math.Min(frameCount, Math.Max(workers * chunkFrames, workers * 16));
+            }
+        }
+        else
+        {
+            var maxChunk = Math.Max(8, scene.FPS / 6);
+            if (supportsBitmapWriter && maxGpuWindow >= workers * MinGpuSlotsPerWorker)
+            {
+                useGpuRing = true;
+                var targetWindow = Math.Min(maxGpuWindow, workers * maxChunk);
+                windowSize = Math.Min(frameCount, Math.Max(workers * MinGpuSlotsPerWorker, targetWindow));
+                chunkFrames = Math.Clamp(windowSize / workers, MinGpuSlotsPerWorker, maxChunk);
+            }
+            else
+            {
+                useGpuRing = false;
+                chunkFrames = Math.Clamp(frameCount / (workers * 4), 8, maxChunk);
+                windowSize = Math.Min(frameCount, Math.Max(workers * chunkFrames, workers * 16));
+            }
+        }
+
+        var chunks = CreateChunks(start, end, chunkFrames, videoBoundaries);
+        workers = Math.Min(workers, chunks.Count);
+        if (workers < 2)
+            return new(start, end, 1, 1, false, hasVideoItems, [(start, end)]);
+
+        return new(start, end, workers, windowSize, useGpuRing, hasVideoItems, chunks);
+    }
+
+    public static List<(int Start, int End)> CreateChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
+    {
+        if (chunkFrames <= 0)
+            throw new ArgumentOutOfRangeException(nameof(chunkFrames));
+
+        var segments = new List<(int Start, int End)>();
+        var cursor = start;
+        foreach (var boundary in boundaries)
+        {
+            if (boundary <= cursor || boundary >= end)
+                continue;
+
+            segments.Add((cursor, boundary));
+            cursor = boundary;
+        }
+
+        if (cursor < end)
+            segments.Add((cursor, end));
+
+        var chunks = new List<(int Start, int End)>();
+        foreach (var (segStart, segEnd) in segments)
+        {
+            var length = segEnd - segStart;
+            var count = Math.Max(1, (length + chunkFrames - 1) / chunkFrames);
+            var baseSize = length / count;
+            var remainder = length % count;
+            var from = segStart;
+            for (var i = 0; i < count; i++)
+            {
+                var size = baseSize + (i < remainder ? 1 : 0);
+                chunks.Add((from, from + size));
+                from += size;
+            }
+        }
+
+        return chunks;
+    }
+
+    public static void Draw(ID2D1DeviceContext device, ID2D1Bitmap1 target, ITimelineSource source, Vector2 origin)
+    {
+        device.Target = target;
+        try
+        {
+            device.BeginDraw();
+            try
+            {
+                device.Clear(new Color4(0, 0, 0, 0));
+                device.DrawImage(source.Output, origin);
+            }
+            finally
+            {
+                device.EndDraw().CheckError();
+            }
+        }
+        finally
+        {
+            device.Target = null;
+        }
+    }
+
+    private static ulong QueryAvailableVramBytes()
+    {
+        using var devices = new GraphicsDevices();
+        using var adapter = devices.DXGI.Adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+        if (adapter is null)
+            return 0;
+
+        var memory = adapter.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+        return memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
+    }
+
+    private static (bool HasVideoItems, int[] VideoBoundaries, int MaxConcurrentEffects) AnalyzeTimeline(Timeline timeline, int start, int end)
+    {
+        var hasVideo = false;
+        var boundaries = new SortedSet<int>();
+        var effectDeltas = new SortedDictionary<int, int>();
+
+        foreach (var item in timeline.Items)
+        {
+            if (item.IsHidden || item is not IVideoItem videoItem)
+                continue;
+
+            var itemStart = Math.Max(start, videoItem.Frame);
+            var itemEnd = Math.Min(end, videoItem.Frame + Math.Max(1, videoItem.Length));
+            if (itemEnd <= itemStart)
+                continue;
+
+            var effectCount = videoItem.VideoEffects.Count(x => x.IsEnabled);
+            if (effectCount > 0)
+            {
+                effectDeltas[itemStart] = effectDeltas.GetValueOrDefault(itemStart) + effectCount;
+                effectDeltas[itemEnd] = effectDeltas.GetValueOrDefault(itemEnd) - effectCount;
+            }
+
+            if (videoItem is VideoItem)
+            {
+                hasVideo = true;
+                if (itemStart > start && itemStart < end)
+                    boundaries.Add(itemStart);
+                if (itemEnd > start && itemEnd < end)
+                    boundaries.Add(itemEnd);
+            }
+        }
+
+        var current = 0;
+        var maxConcurrent = 0;
+        foreach (var delta in effectDeltas.Values)
+        {
+            current += delta;
+            if (current > maxConcurrent)
+                maxConcurrent = current;
+        }
+
+        return (hasVideo, boundaries.ToArray(), maxConcurrent);
+    }
+}
