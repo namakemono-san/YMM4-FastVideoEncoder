@@ -86,4 +86,75 @@ public class D3D12EncoderTests
                 File.Delete(tempPath);
         }
     }
+
+    [Fact]
+    public void MultiSessionChunkEncode_ConcatenatesIndependentIdrChunksIntoValidMp4()
+    {
+        var videoInfo = new VideoInfo { Width = 640, Height = 360, FPS = 30, Hz = 48000 };
+        var probe = D3D12VideoEncoderSession.Probe(videoInfo);
+        if (!probe.Supported)
+            return;
+
+        var tempPath = Path.Combine(Path.GetTempPath(), $"fve-d3d12-multi-{Guid.NewGuid():N}.mp4");
+        try
+        {
+            var packets = new System.Collections.Concurrent.ConcurrentDictionary<ulong, EncodedVideoPacket>();
+            using var s0 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
+            using var s1 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
+            Assert.Equal(s0.SpsPps, s1.SpsPps);
+
+            var stride = videoInfo.Width * 4;
+            Parallel.Invoke(
+                () =>
+                {
+                    var buf = new byte[stride * videoInfo.Height];
+                    Array.Fill(buf, (byte)80);
+                    s0.BeginChunk(0, 0);
+                    s0.EncodeBgraBuffer(buf, stride, false);
+                    for (var i = 1; i < 6; i++)
+                        s0.EncodeDuplicateFrame();
+                    s0.FlushChunk();
+                },
+                () =>
+                {
+                    var buf = new byte[stride * videoInfo.Height];
+                    Array.Fill(buf, (byte)180);
+                    s1.BeginChunk(6, 1);
+                    s1.EncodeBgraBuffer(buf, stride, false);
+                    for (var i = 1; i < 6; i++)
+                        s1.EncodeDuplicateFrame();
+                    s1.FlushChunk();
+                });
+
+            Assert.Equal(12, packets.Count);
+            Assert.True(packets[0].IsIdr);
+            Assert.False(packets[1].IsIdr);
+            Assert.True(packets[6].IsIdr);
+            Assert.False(packets[7].IsIdr);
+
+            var audio = new float[(videoInfo.Hz / videoInfo.FPS) * 2];
+            using (var muxer = D3D12Mp4Muxer.Create(tempPath, videoInfo, s0.SpsPps, s0.ProfileIdc, s0.LevelIdc))
+            {
+                for (ulong f = 0; f < 12; f++)
+                {
+                    muxer.WriteVideoPacket(packets[f]);
+                    muxer.WriteAudio(audio);
+                }
+
+                muxer.FinalizeOutput();
+            }
+
+            var bytes = File.ReadAllBytes(tempPath);
+            Assert.True(bytes.Length > 1024);
+            Assert.Equal((byte)'f', bytes[4]);
+            Assert.Equal((byte)'t', bytes[5]);
+            Assert.Equal((byte)'y', bytes[6]);
+            Assert.Equal((byte)'p', bytes[7]);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+    }
 }
