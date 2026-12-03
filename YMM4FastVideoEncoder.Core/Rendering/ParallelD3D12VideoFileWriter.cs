@@ -13,48 +13,49 @@ namespace YMM4FastVideoEncoder.Core.Rendering;
 internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 {
     private const long MaxPendingPacketBytes = 128L * 1024 * 1024;
+    private const int MaxPendingAudioChunks = 4096;
 
-    private readonly Scene scene;
-    private readonly VideoInfo videoInfo;
-    private readonly int startFrame;
-    private readonly int totalFrames;
-    private readonly IReadOnlyList<(int Start, int End)> chunks;
-    private readonly ExportTiming timing;
-    private readonly bool useItemRenderCache;
-    private readonly StaticFrameDetector staticFrameDetector;
-    private readonly int width;
-    private readonly int height;
-    private readonly Vector2 origin;
-    private readonly bool hasAudio;
-    private readonly D3D12PacketEncoderSession[] sessions;
-    private readonly D3D12Mp4Muxer muxer;
-    private readonly Dictionary<ulong, EncodedVideoPacket> pendingPackets = [];
-    private readonly object sync = new();
-    private readonly CancellationTokenSource cancellation = new();
-    private readonly Task[] workerTasks;
-    private int nextChunkIndex = -1;
-    private int nextOutputFrame;
-    private long pendingPacketBytes;
-    private Exception? workerError;
-    private bool fallbackSequential;
-    private GraphicsDevices? fallbackDevices;
-    private IGraphicsDevicesAndContext? fallbackContext;
-    private ITimelineSource? fallbackSource;
-    private ItemRenderCache? fallbackCache;
-    private ID2D1Bitmap1? fallbackTarget;
-    private ID3D11Texture2D? fallbackTexture;
-    private D3D12PacketEncoderSession? fallbackEncoder;
-    private readonly Queue<EncodedVideoPacket> fallbackPackets = new();
-    private long totalCacheHits;
-    private long totalCacheBakes;
-    private long totalSkippedFrames;
-    private bool disposed;
+    private readonly Scene _scene;
+    private readonly VideoInfo _videoInfo;
+    private readonly int _startFrame;
+    private readonly int _totalFrames;
+    private readonly IReadOnlyList<(int Start, int End)> _chunks;
+    private readonly ExportTiming _timing;
+    private readonly bool _useItemRenderCache;
+    private readonly StaticFrameDetector _staticFrameDetector;
+    private readonly int _width;
+    private readonly int _height;
+    private readonly Vector2 _origin;
+    private readonly bool _hasAudio;
+    private readonly D3D12PacketEncoderSession?[] _sessions;
+    private readonly D3D12Mp4Muxer _muxer;
+    private readonly Dictionary<ulong, EncodedVideoPacket> _pendingPackets = [];
+    private readonly Queue<float[]> _pendingAudio = new();
+    private readonly object _sync = new();
+    private readonly CancellationTokenSource _cancellation = new();
+    private readonly Task[] _workerTasks;
+    private readonly Task _muxTask;
+    private int _nextChunkIndex = -1;
+    private int _nextOutputFrame;
+    private long _pendingPacketBytes;
+    private bool _audioCompleted;
+    private Exception? _workerError;
+    private Exception? _muxError;
+    private bool _fallbackSequential;
+    private GraphicsDevices? _fallbackDevices;
+    private IGraphicsDevicesAndContext? _fallbackContext;
+    private ITimelineSource? _fallbackSource;
+    private ItemRenderCache? _fallbackCache;
+    private ID2D1Bitmap1? _fallbackTarget;
+    private ID3D11Texture2D? _fallbackTexture;
+    private D3D12PacketEncoderSession? _fallbackEncoder;
+    private readonly Queue<EncodedVideoPacket> _fallbackPackets = new();
+    private long _totalCacheHits;
+    private long _totalCacheBakes;
+    private long _totalSkippedFrames;
+    private bool _disposed;
 
     public VideoFileWriterSupportedStreams SupportedStreams => VideoFileWriterSupportedStreams.Audio;
-
-    public int SessionCount => sessions.Length;
-
-    public int ChunkCount => chunks.Count;
 
     public ParallelD3D12VideoFileWriter(
         string outputPath,
@@ -67,48 +68,53 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         ExportTiming timing,
         bool useItemRenderCache)
     {
-        this.scene = scene;
-        this.videoInfo = videoInfo;
-        this.startFrame = startFrame;
-        totalFrames = endFrame - startFrame;
-        this.chunks = chunks;
-        this.timing = timing;
-        this.useItemRenderCache = useItemRenderCache;
-        staticFrameDetector = new StaticFrameDetector(scene);
-        width = scene.Width;
-        height = scene.Height;
-        origin = new Vector2(width / 2f, height / 2f);
-        hasAudio = videoInfo.Hz > 0;
+        _scene = scene;
+        _videoInfo = videoInfo;
+        _startFrame = startFrame;
+        _totalFrames = endFrame - startFrame;
+        _chunks = chunks;
+        _timing = timing;
+        _useItemRenderCache = useItemRenderCache;
+        _staticFrameDetector = new StaticFrameDetector(scene);
+        _width = scene.Width;
+        _height = scene.Height;
+        _origin = new Vector2(_width / 2f, _height / 2f);
+        _hasAudio = videoInfo.Hz > 0;
 
-        sessions = new D3D12PacketEncoderSession[sessionCount];
+        _sessions = new D3D12PacketEncoderSession?[sessionCount];
+        D3D12Mp4Muxer? createdMuxer = null;
         try
         {
             Parallel.For(0, sessionCount, i =>
             {
-                sessions[i] = D3D12PacketEncoderSession.Create(videoInfo, OnWorkerPacket);
+                _sessions[i] = D3D12PacketEncoderSession.Create(videoInfo, OnWorkerPacket);
             });
 
-            var firstSps = sessions[0].SpsPps;
+            var firstSession = _sessions[0]!;
+            var firstSps = firstSession.SpsPps;
             for (var i = 1; i < sessionCount; i++)
             {
-                if (!firstSps.AsSpan().SequenceEqual(sessions[i].SpsPps))
+                if (!firstSps.AsSpan().SequenceEqual(_sessions[i]!.SpsPps))
                     throw new InvalidOperationException("マルチセッション間で H.264 SPS/PPS が一致しませんでした。");
             }
 
-            muxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, firstSps, sessions[0].ProfileIdc, sessions[0].LevelIdc);
+            createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, firstSps, firstSession.ProfileIdc, firstSession.LevelIdc);
+            _muxer = createdMuxer;
 
-            workerTasks = new Task[sessionCount];
+            _workerTasks = new Task[sessionCount];
             for (var i = 0; i < sessionCount; i++)
             {
                 var idx = i;
-                workerTasks[i] = Task.Factory.StartNew(() => RunWorker(idx), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                _workerTasks[i] = Task.Factory.StartNew(() => RunWorker(idx), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
+
+            _muxTask = Task.Factory.StartNew(RunMuxLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         catch
         {
             DisposeSessions();
-            muxer?.Dispose();
-            cancellation.Dispose();
+            createdMuxer?.Dispose();
+            _cancellation.Dispose();
             throw;
         }
     }
@@ -120,36 +126,49 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 
     public void WriteAudio(float[] samples)
     {
-        if (hasAudio && samples.Length > 0)
-        {
-            var audioStart = Stopwatch.GetTimestamp();
-            muxer.WriteAudio(samples);
-            timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(audioStart));
-        }
-
-        if (nextOutputFrame >= totalFrames)
+        if (!_hasAudio || samples.Length == 0)
             return;
 
-        WriteNextVideoFrame();
+        var copy = samples.ToArray();
+        lock (_sync)
+        {
+            while (_pendingAudio.Count >= MaxPendingAudioChunks && _muxError is null && !_cancellation.IsCancellationRequested)
+                Monitor.Wait(_sync);
+
+            if (_muxError is not null)
+                throw new InvalidOperationException("MP4書き出しスレッドでエラーが発生しました。", _muxError);
+
+            _pendingAudio.Enqueue(copy);
+            Monitor.PulseAll(_sync);
+        }
     }
 
     public void Dispose()
     {
-        if (disposed)
+        if (_disposed)
             return;
 
-        disposed = true;
+        _disposed = true;
         var status = "dispose_error";
         try
         {
-            while (nextOutputFrame < totalFrames)
-                WriteNextVideoFrame();
+            lock (_sync)
+            {
+                _audioCompleted = true;
+                Monitor.PulseAll(_sync);
+            }
+
+            var waitMuxStart = Stopwatch.GetTimestamp();
+            _muxTask.GetAwaiter().GetResult();
+            var waitMuxElapsed = Stopwatch.GetElapsedTime(waitMuxStart);
+            if (waitMuxElapsed.TotalMicroseconds > 1)
+                _timing.Add(ExportTiming.Stage.EncodeWait, waitMuxElapsed);
 
             StopWorkers();
-            if (fallbackCache is not null)
+            if (_fallbackCache is not null)
             {
-                Interlocked.Add(ref totalCacheHits, fallbackCache.Hits);
-                Interlocked.Add(ref totalCacheBakes, fallbackCache.Bakes);
+                Interlocked.Add(ref _totalCacheHits, _fallbackCache.Hits);
+                Interlocked.Add(ref _totalCacheBakes, _fallbackCache.Bakes);
             }
 
             FlushAndDisposeFallback();
@@ -158,119 +177,173 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             var muxStart = Stopwatch.GetTimestamp();
             try
             {
-                muxer.FinalizeOutput();
-                status = fallbackSequential ? "writer_disposed_fallback" : "writer_disposed";
+                _muxer.FinalizeOutput();
+                status = _fallbackSequential ? "writer_disposed_fallback" : "writer_disposed";
             }
             finally
             {
-                muxer.Dispose();
-                timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                _muxer.Dispose();
+                _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
             }
         }
         finally
         {
-            cancellation.Dispose();
-            var skipped = Volatile.Read(ref totalSkippedFrames);
-            if (useItemRenderCache || skipped > 0)
-                Log.Default.Write($"[YMM4 Fast Video Encoder] キャッシュ・スキップ統計: hits={Volatile.Read(ref totalCacheHits)} bakes={Volatile.Read(ref totalCacheBakes)} skipped={skipped}");
-            timing.WriteLog(status);
+            StopWorkers();
+            FlushAndDisposeFallback();
+            DisposeSessions();
+            _muxer.Dispose();
+            _cancellation.Dispose();
+            var skipped = Volatile.Read(ref _totalSkippedFrames);
+            if (_useItemRenderCache || skipped > 0)
+                Log.Default.Write($"[YMM4 Fast Video Encoder] キャッシュ・スキップ統計: hits={Volatile.Read(ref _totalCacheHits)} bakes={Volatile.Read(ref _totalCacheBakes)} skipped={skipped}");
+            _timing.WriteLog(status);
         }
     }
 
     private void OnWorkerPacket(EncodedVideoPacket packet)
     {
-        lock (sync)
+        lock (_sync)
         {
-            pendingPackets[packet.FrameIndex] = packet;
-            pendingPacketBytes += packet.Data.Length;
-            Monitor.PulseAll(sync);
+            _pendingPackets[packet.FrameIndex] = packet;
+            _pendingPacketBytes += packet.Data.Length;
+            Monitor.PulseAll(_sync);
         }
     }
 
-    private void WriteNextVideoFrame()
+    private void RunMuxLoop()
     {
-        var frameOffset = nextOutputFrame;
-        if (fallbackSequential)
+        try
         {
-            RenderAndEncodeSequentialFrame(frameOffset);
-            nextOutputFrame = frameOffset + 1;
-            return;
-        }
-
-        EncodedVideoPacket packet;
-        var waitStart = Stopwatch.GetTimestamp();
-        lock (sync)
-        {
-            while (!pendingPackets.Remove((ulong)frameOffset, out packet) && workerError is null && !cancellation.IsCancellationRequested)
-                Monitor.Wait(sync);
-
-            if (packet.Data is not null)
+            while (true)
             {
-                pendingPacketBytes -= packet.Data.Length;
-                Monitor.PulseAll(sync);
-            }
-            else
-            {
-                fallbackSequential = true;
-                if (workerError is not null)
-                    Log.Default.Write($"[YMM4 Fast Video Encoder] マルチセッションエンコードに失敗したためフレーム {startFrame + frameOffset} から逐次エンコードに切り替えます。", workerError);
+                float[]? audioChunk = null;
+                EncodedVideoPacket videoPacket = default;
+                var hasVideoPacket = false;
+                var needSequential = false;
+                var seqFrameOffset = 0;
+
+                lock (_sync)
+                {
+                    while (true)
+                    {
+                        if (_pendingAudio.Count > 0)
+                        {
+                            audioChunk = _pendingAudio.Dequeue();
+                            Monitor.PulseAll(_sync);
+                            break;
+                        }
+
+                        if (!_fallbackSequential && _nextOutputFrame < _totalFrames && _pendingPackets.Remove((ulong)_nextOutputFrame, out videoPacket))
+                        {
+                            _pendingPacketBytes -= videoPacket.Data.Length;
+                            hasVideoPacket = true;
+                            _nextOutputFrame++;
+                            Monitor.PulseAll(_sync);
+                            break;
+                        }
+
+                        if (_nextOutputFrame < _totalFrames && (_fallbackSequential || _workerError is not null))
+                        {
+                            if (!_fallbackSequential)
+                            {
+                                _fallbackSequential = true;
+                                if (_workerError is not null)
+                                    Log.Default.Write($"[YMM4 Fast Video Encoder] マルチセッションエンコードに失敗したためフレーム {_startFrame + _nextOutputFrame} から逐次エンコードに切り替えます。", _workerError);
+                            }
+
+                            needSequential = true;
+                            seqFrameOffset = _nextOutputFrame;
+                            _nextOutputFrame++;
+                            break;
+                        }
+
+                        if (_audioCompleted && _pendingAudio.Count == 0 && _nextOutputFrame >= _totalFrames)
+                            return;
+
+                        Monitor.Wait(_sync);
+                    }
+                }
+
+                if (audioChunk is not null)
+                {
+                    var muxStart = Stopwatch.GetTimestamp();
+                    _muxer.WriteAudio(audioChunk);
+                    _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                }
+
+                if (hasVideoPacket)
+                {
+                    var muxStart = Stopwatch.GetTimestamp();
+                    _muxer.WriteVideoPacket(videoPacket);
+                    _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                }
+
+                if (!needSequential)
+                    continue;
+
+                StopWorkers();
+                RenderAndEncodeSequentialFrame(seqFrameOffset);
             }
         }
-
-        if (fallbackSequential)
+        catch (Exception ex)
         {
-            StopWorkers();
-            RenderAndEncodeSequentialFrame(frameOffset);
-            nextOutputFrame = frameOffset + 1;
-            return;
+            lock (_sync)
+            {
+                _muxError = ex;
+                Monitor.PulseAll(_sync);
+            }
+            throw;
         }
-
-        var waitElapsed = Stopwatch.GetElapsedTime(waitStart);
-        if (waitElapsed.TotalMicroseconds > 1)
-            timing.Add(ExportTiming.Stage.EncodeWait, waitElapsed);
-
-        var muxStart = Stopwatch.GetTimestamp();
-        muxer.WriteVideoPacket(packet);
-        timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
-        nextOutputFrame = frameOffset + 1;
     }
 
     private void RenderAndEncodeSequentialFrame(int frameOffset)
     {
-        if (fallbackSource is null)
+        if (_fallbackSource is null)
         {
-            fallbackDevices = new GraphicsDevices();
-            fallbackContext = fallbackDevices.CreateContext();
-            if (!scene.TryCreateVideoSource(fallbackContext, out fallbackSource) || fallbackSource is null)
+            _fallbackDevices = new GraphicsDevices();
+            _fallbackContext = _fallbackDevices.CreateContext();
+            if (!_scene.TryCreateVideoSource(_fallbackContext, out _fallbackSource) || _fallbackSource is null)
                 throw new InvalidOperationException("逐次フォールバック用のタイムラインを作成できませんでした。");
 
-            if (useItemRenderCache)
-                fallbackCache = new ItemRenderCache(width, height);
-            fallbackTarget = fallbackContext.DeviceContext.CreateNotInitializedBitmap(width, height, BitmapOptions.Target | BitmapOptions.CannotDraw);
-            using var surf = fallbackTarget.Surface;
-            fallbackTexture = surf.QueryInterface<ID3D11Texture2D>();
-            fallbackEncoder = D3D12PacketEncoderSession.Create(videoInfo, p => fallbackPackets.Enqueue(p), fallbackDevices.D3D.Device.NativePointer);
-            fallbackEncoder.BeginChunk((ulong)frameOffset, 1u);
+            if (_useItemRenderCache)
+                _fallbackCache = new ItemRenderCache(_width, _height);
+            _fallbackTarget = _fallbackContext.DeviceContext.CreateNotInitializedBitmap(_width, _height, BitmapOptions.Target | BitmapOptions.CannotDraw);
+            using var surf = _fallbackTarget.Surface;
+            _fallbackTexture = surf.QueryInterface<ID3D11Texture2D>();
+            _fallbackEncoder = D3D12PacketEncoderSession.Create(_videoInfo, p =>
+            {
+                lock (_fallbackPackets)
+                    _fallbackPackets.Enqueue(p);
+            }, _fallbackDevices.D3D.Device.NativePointer);
+            _fallbackEncoder.BeginChunk((ulong)frameOffset, 1u);
         }
 
-        var absoluteFrame = startFrame + frameOffset;
+        var absoluteFrame = _startFrame + frameOffset;
         var renderStart = Stopwatch.GetTimestamp();
-        fallbackSource.Update(scene.Timeline.VideoInfo.GetTimeFrom(absoluteFrame), TimelineSourceUsage.Exporting);
-        fallbackCache?.Attach(fallbackSource);
-        RenderScheduler.Draw(fallbackContext!.DeviceContext, fallbackTarget!, fallbackSource, origin);
-        timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(renderStart));
+        _fallbackSource.Update(_scene.Timeline.VideoInfo.GetTimeFrom(absoluteFrame), TimelineSourceUsage.Exporting);
+        _fallbackCache?.Attach(_fallbackSource);
+        RenderScheduler.Draw(_fallbackContext!.DeviceContext, _fallbackTarget!, _fallbackSource, _origin);
+        _timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(renderStart));
 
         var encodeStart = Stopwatch.GetTimestamp();
-        fallbackEncoder!.EncodeGpuTexture(fallbackTexture!, false);
-        if (frameOffset + 1 >= totalFrames)
-            fallbackEncoder.FlushChunk();
-        timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
+        _fallbackEncoder!.EncodeGpuTexture(_fallbackTexture!, false);
+        if (frameOffset + 1 >= _totalFrames)
+            _fallbackEncoder.FlushChunk();
+        _timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(encodeStart));
 
-        while (fallbackPackets.Count > 0)
+        while (true)
         {
+            EncodedVideoPacket packet;
+            lock (_fallbackPackets)
+            {
+                if (_fallbackPackets.Count == 0)
+                    break;
+                packet = _fallbackPackets.Dequeue();
+            }
+
             var muxStart = Stopwatch.GetTimestamp();
-            muxer.WriteVideoPacket(fallbackPackets.Dequeue());
-            timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+            _muxer.WriteVideoPacket(packet);
+            _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
         }
     }
 
@@ -278,155 +351,167 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     {
         try
         {
-            var session = sessions[workerIndex];
+            var session = _sessions[workerIndex]!;
             using var devices = new GraphicsDevices();
             using var context = devices.CreateContext();
-            if (!scene.TryCreateVideoSource(context, out var source) || source is null)
+            if (!_scene.TryCreateVideoSource(context, out var source))
                 throw new InvalidOperationException("描画用のタイムラインを作成できませんでした。");
 
-            using (var cache = useItemRenderCache ? new ItemRenderCache(width, height) : null)
-            using (source)
+            using var cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
+            using var ownedSource = source;
+            var deviceContext = context.DeviceContext;
+            using var target = deviceContext.CreateNotInitializedBitmap(_width, _height, BitmapOptions.Target | BitmapOptions.CannotDraw);
+            using var targetSurface = target.Surface;
+            using var targetTexture = targetSurface.QueryInterface<ID3D11Texture2D>();
+
+            var timelineVideoInfo = _scene.Timeline.VideoInfo;
+            long localRenderTicks = 0;
+            long localTransferTicks = 0;
+            long localSkippedFrames = 0;
+
+            while (!_cancellation.IsCancellationRequested)
             {
-                var d2d = context.DeviceContext;
-                using var target = d2d.CreateNotInitializedBitmap(width, height, BitmapOptions.Target | BitmapOptions.CannotDraw);
-                using var targetSurface = target.Surface;
-                using var targetTexture = targetSurface.QueryInterface<ID3D11Texture2D>();
+                var chunkIndex = Interlocked.Increment(ref _nextChunkIndex);
+                if (chunkIndex >= _chunks.Count)
+                    break;
 
-                var timelineVideoInfo = scene.Timeline.VideoInfo;
-                long localRenderTicks = 0;
-                long localTransferTicks = 0;
-                long localSkippedFrames = 0;
+                var (from, to) = _chunks[chunkIndex];
+                var relativeStart = from - _startFrame;
 
-                while (!cancellation.IsCancellationRequested)
+                lock (_sync)
                 {
-                    var chunkIndex = Interlocked.Increment(ref nextChunkIndex);
-                    if (chunkIndex >= chunks.Count)
-                        break;
-
-                    var (from, to) = chunks[chunkIndex];
-                    var relativeStart = from - startFrame;
-
-                    lock (sync)
+                    while (_pendingPacketBytes >= MaxPendingPacketBytes
+                        && relativeStart > _nextOutputFrame
+                        && !_cancellation.IsCancellationRequested)
                     {
-                        while (pendingPacketBytes >= MaxPendingPacketBytes
-                            && relativeStart > nextOutputFrame
-                            && !cancellation.IsCancellationRequested)
-                        {
-                            Monitor.Wait(sync);
-                        }
-
-                        if (cancellation.IsCancellationRequested)
-                            return;
+                        Monitor.Wait(_sync);
                     }
 
-                    session.BeginChunk((ulong)relativeStart, (uint)(chunkIndex & 1));
-                    for (var frame = from; frame < to; frame++)
-                    {
-                        if (cancellation.IsCancellationRequested)
-                            return;
-
-                        var isDuplicate = frame > from && staticFrameDetector.CanSkipFrame(frame, source);
-                        if (!isDuplicate)
-                        {
-                            var renderStart = Stopwatch.GetTimestamp();
-                            source.Update(timelineVideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-                            cache?.Attach(source);
-                            RenderScheduler.Draw(d2d, target, source, origin);
-                            localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
-
-                            var encodeStart = Stopwatch.GetTimestamp();
-                            session.EncodeGpuTexture(targetTexture, false);
-                            localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
-                        }
-                        else
-                        {
-                            localSkippedFrames++;
-                            var encodeStart = Stopwatch.GetTimestamp();
-                            session.EncodeDuplicateFrame();
-                            localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
-                        }
-                    }
-
-                    var flushStart = Stopwatch.GetTimestamp();
-                    session.FlushChunk();
-                    localTransferTicks += Stopwatch.GetTimestamp() - flushStart;
+                    if (_cancellation.IsCancellationRequested)
+                        return;
                 }
 
-                if (localRenderTicks > 0)
-                    timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(0, localRenderTicks));
-                if (localTransferTicks > 0)
-                    timing.Add(ExportTiming.Stage.Transfer, Stopwatch.GetElapsedTime(0, localTransferTicks));
-                if (localSkippedFrames > 0)
-                    Interlocked.Add(ref totalSkippedFrames, localSkippedFrames);
-                if (cache is not null)
+                session.BeginChunk((ulong)relativeStart, (uint)(chunkIndex & 1));
+                for (var frame = from; frame < to; frame++)
                 {
-                    Interlocked.Add(ref totalCacheHits, cache.Hits);
-                    Interlocked.Add(ref totalCacheBakes, cache.Bakes);
+                    if (_cancellation.IsCancellationRequested)
+                        return;
+
+                    var isDuplicate = frame > from && _staticFrameDetector.CanSkipFrame(frame, ownedSource);
+                    if (!isDuplicate)
+                    {
+                        var renderStart = Stopwatch.GetTimestamp();
+                        ownedSource.Update(timelineVideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
+                        cache?.Attach(ownedSource);
+                        RenderScheduler.Draw(deviceContext, target, ownedSource, _origin);
+                        localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
+
+                        var encodeStart = Stopwatch.GetTimestamp();
+                        session.EncodeGpuTexture(targetTexture, false);
+                        localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
+                    }
+                    else
+                    {
+                        localSkippedFrames++;
+                        var encodeStart = Stopwatch.GetTimestamp();
+                        session.EncodeDuplicateFrame();
+                        localTransferTicks += Stopwatch.GetTimestamp() - encodeStart;
+                    }
                 }
+
+                var flushStart = Stopwatch.GetTimestamp();
+                session.FlushChunk();
+                localTransferTicks += Stopwatch.GetTimestamp() - flushStart;
             }
+
+            if (localRenderTicks > 0)
+                _timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(0, localRenderTicks));
+            if (localTransferTicks > 0)
+                _timing.Add(ExportTiming.Stage.Transfer, Stopwatch.GetElapsedTime(0, localTransferTicks));
+            if (localSkippedFrames > 0)
+                Interlocked.Add(ref _totalSkippedFrames, localSkippedFrames);
+            if (cache is null)
+                return;
+
+            Interlocked.Add(ref _totalCacheHits, cache.Hits);
+            Interlocked.Add(ref _totalCacheBakes, cache.Bakes);
         }
-        catch (Exception ex) when (!cancellation.IsCancellationRequested)
+        catch (Exception ex) when (!_cancellation.IsCancellationRequested)
         {
-            lock (sync)
+            lock (_sync)
             {
-                workerError ??= ex;
-                Monitor.PulseAll(sync);
+                _workerError ??= ex;
+                Monitor.PulseAll(_sync);
             }
         }
     }
 
     private void StopWorkers()
     {
-        lock (sync)
+        lock (_sync)
         {
-            cancellation.Cancel();
-            Monitor.PulseAll(sync);
+            _cancellation.Cancel();
+            Monitor.PulseAll(_sync);
         }
 
-        if (workerTasks is not null)
+        try
         {
-            try
-            {
-                Task.WaitAll(workerTasks);
-            }
-            catch (AggregateException)
-            {
-            }
+            Task.WaitAll(_workerTasks);
+        }
+        catch (AggregateException)
+        {
         }
     }
 
     private void FlushAndDisposeFallback()
     {
-        if (fallbackEncoder is not null)
+        if (_fallbackEncoder is not null)
         {
             try
             {
-                fallbackEncoder.FlushChunk();
-                while (fallbackPackets.Count > 0)
-                    muxer.WriteVideoPacket(fallbackPackets.Dequeue());
+                _fallbackEncoder.FlushChunk();
+                while (true)
+                {
+                    EncodedVideoPacket packet;
+                    lock (_fallbackPackets)
+                    {
+                        if (_fallbackPackets.Count == 0)
+                            break;
+                        packet = _fallbackPackets.Dequeue();
+                    }
+
+                    _muxer.WriteVideoPacket(packet);
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                Log.Default.Write($"[YMM4 Fast Video Encoder] フォールバックエンコーダのフラッシュに失敗しました: {ex.Message}");
             }
 
-            fallbackEncoder.Dispose();
-            fallbackEncoder = null;
+            _fallbackEncoder.Dispose();
+            _fallbackEncoder = null;
         }
 
-        fallbackTexture?.Dispose();
-        fallbackSource?.Dispose();
-        fallbackCache?.Dispose();
-        fallbackTarget?.Dispose();
-        fallbackContext?.Dispose();
-        fallbackDevices?.Dispose();
+        _fallbackSource?.Dispose();
+        _fallbackSource = null;
+        _fallbackCache?.Dispose();
+        _fallbackCache = null;
+        _fallbackTarget?.Dispose();
+        _fallbackTarget = null;
+        _fallbackTexture?.Dispose();
+        _fallbackTexture = null;
+        _fallbackContext?.Dispose();
+        _fallbackContext = null;
+        _fallbackDevices?.Dispose();
+        _fallbackDevices = null;
     }
 
     private void DisposeSessions()
     {
-        for (var i = 0; i < sessions.Length; i++)
+        for (var i = 0; i < _sessions.Length; i++)
         {
-            sessions[i]?.Dispose();
-            sessions[i] = null!;
+            _sessions[i]?.Dispose();
+            _sessions[i] = null;
         }
     }
 }
