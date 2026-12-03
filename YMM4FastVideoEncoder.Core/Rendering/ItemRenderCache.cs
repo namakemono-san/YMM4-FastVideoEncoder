@@ -5,7 +5,9 @@ using YMM4FastVideoEncoder.Core.Internals;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Player.Video.Effects;
+using YukkuriMovieMaker.Plugin.Brush;
 using YukkuriMovieMaker.Plugin.Effects;
+using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Core.Rendering;
@@ -100,12 +102,13 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
                 foreach (var output in entry.Source.Outputs)
                 {
                     _activeOutputs.Add(output);
-                    if (output.DrawingEffect is CachingDrawingEffect)
+                    var originalEffect = output.DrawingEffect;
+                    if (originalEffect is CachingDrawingEffect)
                         continue;
-                    if (output.DrawingEffect is not DrawingEffect)
+                    if (originalEffect is not DrawingEffect)
                         continue;
 
-                    var wrapper = new CachingDrawingEffect(this, entry.Devices, entry.Item, entry.Source);
+                    var wrapper = new CachingDrawingEffect(this, entry.Devices, entry.Item, entry.Source, entry.EffectedItemSource, originalEffect);
                     if (YmmAccessors.TryReplaceSourceOutputDrawingEffect(output, wrapper))
                         _wrappers[output] = wrapper;
                     else
@@ -119,12 +122,46 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         catch (Exception ex)
         {
             _disabled = true;
+            DetachAllWrappers();
             Log.Default.Write($"[YMM4 Fast Video Encoder] Disabling item render cache and continuing: {ex.Message}");
         }
     }
 
     public static bool IsDeterministicEffect(IVideoEffect effect)
-        => effect.GetType().FullName is { } fullName && DeterministicStandardEffects.Contains(fullName);
+        => effect.GetType().FullName is { } fullName
+            && DeterministicStandardEffects.Contains(fullName)
+            && (effect is not Animatable animatable || HasOnlyDeterministicBrushes(animatable));
+
+    public static bool HasOnlyDeterministicBrushes(Animatable animatable)
+    {
+        foreach (var child in YmmAccessors.GetAnimatables(animatable))
+        {
+            var isDeterministic = child switch
+            {
+                Brush brush => IsDeterministicBrushParameter(brush.Parameter),
+                IBrushParameter brushParam => IsDeterministicBrushParameter(brushParam),
+                Animatable nested => HasOnlyDeterministicBrushes(nested),
+                _ => true
+            };
+            if (!isDeterministic)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsDeterministicBrushParameter(IBrushParameter? parameter)
+    {
+        if (parameter is null)
+            return true;
+
+        var type = parameter.GetType();
+        if (type.FullName == "YukkuriMovieMaker.Brush.NoiseBrushParameter")
+            return false;
+
+        var assembly = type.Assembly;
+        return assembly == typeof(Scene).Assembly || assembly == typeof(IBrushParameter).Assembly;
+    }
 
     public static bool IsCacheableItem(IVideoItem item, ISource source, int parentEffectCount)
     {
@@ -136,7 +173,8 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
             ImageItem => true,
             TextItem => true,
             VoiceItem => true,
-            ShapeItem shape => shape.ShapeParameter is GeometryShapeParameterBase,
+            ShapeItem shape => shape.ShapeParameter is GeometryShapeParameterBase geometry
+                && (geometry is not Animatable shapeAnimatable || HasOnlyDeterministicBrushes(shapeAnimatable)),
             TachieItem => YmmAccessors.TryGetTachieStateHash(source, out _),
             _ => false
         };
@@ -160,8 +198,17 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
             return;
 
         _disposed = true;
-        foreach (var wrapper in _wrappers.Values)
-            wrapper.ReleaseCache();
+        DetachAllWrappers();
+    }
+
+    private void DetachAllWrappers()
+    {
+        foreach (var (key, wrapper) in _wrappers)
+        {
+            if (ReferenceEquals(key.DrawingEffect, wrapper))
+                YmmAccessors.TryReplaceSourceOutputDrawingEffect(key, wrapper.OriginalEffect);
+            wrapper.DetachAndDispose();
+        }
 
         _wrappers.Clear();
         _activeOutputs.Clear();
@@ -185,8 +232,12 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
 
         foreach (var key in stale)
         {
-            if (_wrappers.Remove(key, out var wrapper))
-                wrapper.ReleaseCache();
+            if (!_wrappers.Remove(key, out var wrapper))
+                continue;
+
+            if (ReferenceEquals(key.DrawingEffect, wrapper))
+                YmmAccessors.TryReplaceSourceOutputDrawingEffect(key, wrapper.OriginalEffect);
+            wrapper.DetachAndDispose();
         }
     }
 
@@ -221,6 +272,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         private readonly IGraphicsDevicesAndContext _devices;
         private readonly IVideoItem _item;
         private readonly ISource _source;
+        private readonly object _effectedItemSource;
         private readonly ID2D1Image? _baseOutput;
         private ID2D1Bitmap1? _bakedBitmap;
         private ID2D1CommandList? _cachedCommandList;
@@ -229,20 +281,31 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         private long _cachedHash;
         private bool _hasPreviousHash;
         private bool _hasCachedBitmap;
+        private bool _detached;
 
-        public CachingDrawingEffect(ItemRenderCache owner, IGraphicsDevicesAndContext devices, IVideoItem item, ISource source)
+        public IVideoEffectProcessor OriginalEffect { get; }
+
+        public CachingDrawingEffect(
+            ItemRenderCache owner,
+            IGraphicsDevicesAndContext devices,
+            IVideoItem item,
+            ISource source,
+            object effectedItemSource,
+            IVideoEffectProcessor originalEffect)
             : base(devices)
         {
             _owner = owner;
             _devices = devices;
             _item = item;
             _source = source;
+            _effectedItemSource = effectedItemSource;
+            OriginalEffect = originalEffect;
             _baseOutput = effectOutput;
         }
 
         public override DrawDescription Update(EffectDescription effectDescription)
         {
-            if (!TryComputeStateHash(effectDescription, out var stateHash))
+            if (_detached || !TryComputeStateHash(effectDescription, out var stateHash))
             {
                 InvalidateCache();
                 _hasPreviousHash = false;
@@ -280,16 +343,18 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
             return result;
         }
 
-        public void ReleaseCache()
+        public void DetachAndDispose()
         {
-            InvalidateCache();
-            effectOutput = _baseOutput;
+            _detached = true;
+            ClearInput();
+            Dispose();
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                _detached = true;
                 InvalidateCache();
                 effectOutput = _baseOutput;
             }
@@ -300,7 +365,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         private bool TryComputeStateHash(EffectDescription desc, out long hashValue)
         {
             hashValue = 0;
-            if (input is null)
+            if (input is null || YmmAccessors.GetParentEffectCount(_effectedItemSource) > 0)
                 return false;
 
             var hash = new HashCode();

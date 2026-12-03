@@ -41,8 +41,11 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly Task _muxTask;
     private int _nextChunkIndex = -1;
     private int _nextOutputFrame;
+    private int _audioFramesReceived;
+    private uint _muxedIdrCount;
     private long _pendingPacketBytes;
     private bool _audioCompleted;
+    private bool _aborted;
     private Exception? _workerError;
     private Exception? _muxError;
     private bool _fallbackSequential;
@@ -156,8 +159,17 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 
     public void WriteAudio(float[] samples)
     {
+        Interlocked.Increment(ref _audioFramesReceived);
         if (!_hasAudio || samples.Length == 0)
+        {
+            lock (_sync)
+            {
+                if (_muxError is not null)
+                    throw new InvalidOperationException("An error occurred on the MP4 muxer thread.", _muxError);
+            }
+
             return;
+        }
 
         var copy = samples.ToArray();
         lock (_sync)
@@ -182,14 +194,36 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         var status = "dispose_error";
         try
         {
+            var cancelled = Volatile.Read(ref _audioFramesReceived) < _totalFrames;
             lock (_sync)
             {
                 _audioCompleted = true;
+                if (cancelled)
+                {
+                    _aborted = true;
+                    _cancellation.Cancel();
+                }
+
                 Monitor.PulseAll(_sync);
             }
 
             var waitMuxStart = Stopwatch.GetTimestamp();
-            _muxTask.GetAwaiter().GetResult();
+            if (cancelled)
+            {
+                try
+                {
+                    _muxTask.GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log.Default.Write($"[YMM4 Fast Video Encoder] Ignoring mux task error after cancellation: {ex.Message}");
+                }
+            }
+            else
+            {
+                _muxTask.GetAwaiter().GetResult();
+            }
+
             var waitMuxElapsed = Stopwatch.GetElapsedTime(waitMuxStart);
             if (waitMuxElapsed.TotalMicroseconds > 1)
                 _timing.Add(ExportTiming.Stage.EncodeWait, waitMuxElapsed);
@@ -207,8 +241,15 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             var muxStart = Stopwatch.GetTimestamp();
             try
             {
-                _muxer.FinalizeOutput();
-                status = _fallbackSequential ? "writer_disposed_fallback" : "writer_disposed";
+                if (cancelled)
+                {
+                    status = "writer_cancelled";
+                }
+                else
+                {
+                    _muxer.FinalizeOutput();
+                    status = _fallbackSequential ? "writer_disposed_fallback" : "writer_disposed";
+                }
             }
             finally
             {
@@ -265,7 +306,10 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 {
                     while (true)
                     {
-                        if (_pendingAudio.Count > 0)
+                        if (_aborted)
+                            return;
+
+                        if (_pendingAudio.Count >= MaxPendingAudioChunks / 2)
                         {
                             audioChunk = _pendingAudio.Dequeue();
                             Monitor.PulseAll(_sync);
@@ -281,11 +325,20 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                             break;
                         }
 
+                        if (_pendingAudio.Count > 0)
+                        {
+                            audioChunk = _pendingAudio.Dequeue();
+                            Monitor.PulseAll(_sync);
+                            break;
+                        }
+
                         if (_nextOutputFrame < _totalFrames && (_fallbackSequential || _workerError is not null))
                         {
                             if (!_fallbackSequential)
                             {
                                 _fallbackSequential = true;
+                                _pendingPackets.Clear();
+                                _pendingPacketBytes = 0;
                                 if (_workerError is not null)
                                     Log.Default.Write($"[YMM4 Fast Video Encoder] Multi-session encoding failed, falling back to sequential encoding from frame {_startFrame + _nextOutputFrame}.", _workerError);
                             }
@@ -314,6 +367,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 {
                     var muxStart = Stopwatch.GetTimestamp();
                     _muxer.WriteVideoPacket(videoPacket);
+                    if (videoPacket.IsIdr)
+                        _muxedIdrCount++;
                     _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
                 }
 
@@ -329,6 +384,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             lock (_sync)
             {
                 _muxError = ex;
+                _cancellation.Cancel();
                 Monitor.PulseAll(_sync);
             }
             throw;
@@ -354,7 +410,9 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 lock (_fallbackPackets)
                     _fallbackPackets.Enqueue(p);
             }, _fallbackDevices.D3D.Device.NativePointer);
-            _fallbackEncoder.BeginChunk((ulong)frameOffset, 1u);
+            if (!_fallbackEncoder.SpsPps.AsSpan().SequenceEqual(_spsPps))
+                throw new InvalidOperationException("H.264 SPS/PPS mismatch on sequential fallback encoder.");
+            _fallbackEncoder.BeginChunk((ulong)frameOffset, _muxedIdrCount & 1u);
         }
 
         var absoluteFrame = _startFrame + frameOffset;
@@ -420,12 +478,13 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 {
                     while (_pendingPacketBytes >= MaxPendingPacketBytes
                         && relativeStart > _nextOutputFrame
+                        && _muxError is null
                         && !_cancellation.IsCancellationRequested)
                     {
                         Monitor.Wait(_sync);
                     }
 
-                    if (_cancellation.IsCancellationRequested)
+                    if (_cancellation.IsCancellationRequested || _muxError is not null)
                         return;
                 }
 

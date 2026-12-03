@@ -452,7 +452,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             }
         }
 
-        _lastCpuPixels = pixels;
+        _lastCpuPixels ??= new byte[_pitch * _height];
+        Buffer.BlockCopy(pixels, 0, _lastCpuPixels, 0, Math.Min(pixels.Length, _lastCpuPixels.Length));
         var legacyStart = Stopwatch.GetTimestamp();
 #pragma warning disable CS0618
         _innerWriter.WriteVideo(pixels);

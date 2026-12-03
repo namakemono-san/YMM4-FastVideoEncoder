@@ -1,6 +1,7 @@
 using YMM4FastVideoEncoder.Core.Internals;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Plugin.Effects;
 using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
 
@@ -11,6 +12,7 @@ internal sealed class StaticFrameDetector
     private readonly int _fps;
     private readonly List<IVideoItem> _visibleVideoItems = [];
     private readonly List<IItem> _visibleFaceItems = [];
+    private readonly Dictionary<string, bool> _vowelMouthCache = new(StringComparer.OrdinalIgnoreCase);
 
     public StaticFrameDetector(Scene scene)
     {
@@ -39,6 +41,8 @@ internal sealed class StaticFrameDetector
             var prevActive = IsActiveAt(faceItem, prevFrame);
             var currActive = IsActiveAt(faceItem, frame);
             if (prevActive != currActive)
+                return false;
+            if (currActive && !IsFaceItemStaticBetween(faceItem, prevFrame, frame))
                 return false;
         }
 
@@ -119,23 +123,12 @@ internal sealed class StaticFrameDetector
                     && IsAnimationEqual(text.MaxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
 
             case VoiceItem voice:
-                var useCharacter = voice.JimakuVisibility == JimakuVisibility.UseCharacterSetting;
-                var displayInterval = useCharacter ? voice.Character.DisplayInterval : voice.DisplayInterval;
-                var hideInterval = useCharacter ? voice.Character.HideInterval : voice.HideInterval;
-                if (displayInterval > 0 || hideInterval > 0 || HasControlTag(voice.Serif))
-                    return false;
-
-                var fontSize = useCharacter ? voice.Character.FontSize : voice.FontSize;
-                var lineHeight = useCharacter ? voice.Character.LineHeight2 : voice.LineHeight2;
-                var letterSpacing = useCharacter ? voice.Character.LetterSpacing2 : voice.LetterSpacing2;
-                var maxWidth = useCharacter ? voice.Character.MaxWidth : voice.MaxWidth;
-                return IsAnimationEqual(fontSize, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(lineHeight, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(letterSpacing, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(maxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
+                return IsVoiceJimakuStaticBetween(voice, voice.Character, prevItemFrame, currItemFrame, itemLength);
 
             case ShapeItem shape:
                 if (shape.ShapeParameter is not GeometryShapeParameterBase geometry)
+                    return false;
+                if (geometry is Animatable brushAnimatable && !ItemRenderCache.HasOnlyDeterministicBrushes(brushAnimatable))
                     return false;
                 if (geometry.ToParameterHashCode(prevItemFrame, itemLength, _fps).ToHashCode()
                     != geometry.ToParameterHashCode(currItemFrame, itemLength, _fps).ToHashCode())
@@ -147,11 +140,70 @@ internal sealed class StaticFrameDetector
                 if (renderedSource is null)
                     return false;
                 tachieSources ??= CollectTachieSources(renderedSource);
-                return tachieSources.TryGetValue(item, out var tachieSource) && YmmAccessors.IsTachieStatic(tachieSource);
+                return tachieSources.TryGetValue(item, out var tachieSource) && YmmAccessors.IsTachieStatic(tachieSource, _vowelMouthCache);
 
             default:
                 return false;
         }
+    }
+
+    private bool IsVoiceJimakuStaticBetween(VoiceItem voice, Character? character, int prevItemFrame, int currItemFrame, int itemLength)
+    {
+        var useCharacter = voice.JimakuVisibility != JimakuVisibility.Custom;
+        if (useCharacter && character is null)
+            return false;
+
+        var displayInterval = useCharacter ? character!.DisplayInterval : voice.DisplayInterval;
+        var hideInterval = useCharacter ? character!.HideInterval : voice.HideInterval;
+        if (displayInterval > 0 || hideInterval > 0 || HasControlTag(voice.Serif))
+            return false;
+
+        var fontSize = useCharacter ? character!.FontSize : voice.FontSize;
+        var lineHeight = useCharacter ? character!.LineHeight2 : voice.LineHeight2;
+        var letterSpacing = useCharacter ? character!.LetterSpacing2 : voice.LetterSpacing2;
+        var maxWidth = useCharacter ? character!.MaxWidth : voice.MaxWidth;
+        return IsAnimationEqual(fontSize, prevItemFrame, currItemFrame, itemLength, _fps)
+            && IsAnimationEqual(lineHeight, prevItemFrame, currItemFrame, itemLength, _fps)
+            && IsAnimationEqual(letterSpacing, prevItemFrame, currItemFrame, itemLength, _fps)
+            && IsAnimationEqual(maxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
+    }
+
+    private bool IsFaceItemStaticBetween(IItem faceItem, int prevFrame, int currFrame)
+    {
+        var itemLength = Math.Max(1, faceItem.Length);
+        var prevItemFrame = Math.Max(0, prevFrame - faceItem.Frame);
+        var currItemFrame = Math.Max(0, currFrame - faceItem.Frame);
+
+        IEnumerable<IVideoEffect> faceEffects;
+        Animatable? faceParam;
+        switch (faceItem)
+        {
+            case TachieFaceItem face:
+                faceEffects = face.TachieFaceEffects;
+                faceParam = face.TachieFaceParameter as Animatable;
+                break;
+            case VoiceItem voice:
+                faceEffects = voice.TachieFaceEffects;
+                faceParam = voice.TachieFaceParameter as Animatable;
+                break;
+            default:
+                return false;
+        }
+
+        if (faceParam is not null && !AreAnimatablesEqual(faceParam, prevItemFrame, currItemFrame, itemLength, _fps))
+            return false;
+
+        foreach (var effect in faceEffects)
+        {
+            if (!effect.IsEnabled)
+                continue;
+            if (!ItemRenderCache.IsDeterministicEffect(effect))
+                return false;
+            if (effect is Animatable animatable && !AreAnimatablesEqual(animatable, prevItemFrame, currItemFrame, itemLength, _fps))
+                return false;
+        }
+
+        return true;
     }
 
     private static Dictionary<IVideoItem, ISource> CollectTachieSources(ITimelineSource renderedSource)
