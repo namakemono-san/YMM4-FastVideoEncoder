@@ -59,8 +59,13 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             {
                 var (start, end) = ResolveEncodeRange(scene);
                 var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
-                var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan);
-                if (sessionCount >= 2)
+                var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
+                var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
+                var canUseSingleSessionChunkCache = useChunkCache
+                    && multiChunks.Count >= 1
+                    && end - start >= 30
+                    && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks);
+                if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                 {
                     var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
                     var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo);
@@ -76,9 +81,10 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                             sessionCount,
                             multiChunks,
                             multiTiming,
-                            useCache);
+                            useCache,
+                            useChunkCache);
                         Log.Default.Write($"[{Name}] Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
-                        Log.Default.Write($"[{Name}] Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
+                        Log.Default.Write($"[{Name}] Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
                         return multiWriter;
                     }
                     catch (Exception ex)

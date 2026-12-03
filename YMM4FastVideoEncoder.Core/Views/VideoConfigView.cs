@@ -53,15 +53,25 @@ internal sealed class VideoConfigView : UserControl
         {
             Content = "項目単位の描画キャッシュを使う（オフで完全一致モード）",
             IsChecked = FastVideoEncoderSettings.Default.UseItemRenderCache,
-            Margin = new Thickness(0, 2, 0, 4)
+            Margin = new Thickness(0, 2, 0, 2)
         };
         cacheCheckBox.Checked += (_, _) => SetUseItemRenderCache(true);
         cacheCheckBox.Unchecked += (_, _) => SetUseItemRenderCache(false);
+
+        var chunkCacheCheckBox = new CheckBox
+        {
+            Content = "差分の再書き出しキャッシュを使う（2回目以降を高速化）",
+            IsChecked = FastVideoEncoderSettings.Default.UseChunkDiffCache,
+            Margin = new Thickness(0, 2, 0, 4)
+        };
+        chunkCacheCheckBox.Checked += (_, _) => SetUseChunkDiffCache(true);
+        chunkCacheCheckBox.Unchecked += (_, _) => SetUseChunkDiffCache(false);
 
         var panel = new StackPanel();
         panel.Children.Add(row);
         panel.Children.Add(encoderCheckBox);
         panel.Children.Add(cacheCheckBox);
+        panel.Children.Add(chunkCacheCheckBox);
         panel.Children.Add(_fallbackView);
         Content = panel;
 
@@ -79,6 +89,13 @@ internal sealed class VideoConfigView : UserControl
     {
         var settings = FastVideoEncoderSettings.Default;
         settings.UseItemRenderCache = value;
+        settings.Save();
+    }
+
+    private static void SetUseChunkDiffCache(bool value)
+    {
+        var settings = FastVideoEncoderSettings.Default;
+        settings.UseChunkDiffCache = value;
         settings.Save();
     }
 
