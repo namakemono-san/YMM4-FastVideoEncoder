@@ -46,13 +46,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\YMM4FastVideoEncoder.Native\YMM4FastVideoEncoder.Native.vcxproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetPlatform="Platform=x64" OutputItemType="NativeLibrary" />
+    <ProjectReference Include="..\YMM4FastVideoEncoder.Native\YMM4FastVideoEncoder.Native.vcxproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetPlatform="Platform=x64" />
+    <Content Include="..\build\$(Configuration)\Native\YMM4FastVideoEncoder.Native.dll" Link="YMM4FastVideoEncoder.Native.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-
-  <Target Name="AddNativeLibraryToContent" AfterTargets="ResolveProjectReferences">
-    <ItemGroup>
-      <Content Include="@(NativeLibrary)" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    </ItemGroup>
-  </Target>
 
 </Project>
