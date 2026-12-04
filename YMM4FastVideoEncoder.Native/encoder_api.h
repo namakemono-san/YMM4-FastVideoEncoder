@@ -44,6 +44,16 @@ struct fve_probe_result
     wchar_t adapter_name[128];
 };
 
+struct fve_mf_probe_result
+{
+    int32_t supported;
+    int32_t hresult;
+    uint32_t max_sessions;
+    uint32_t reserved;
+    wchar_t adapter_name[128];
+    wchar_t encoder_name[128];
+};
+
 using fve_packet_callback = void(__cdecl*)(
     void* user_data,
     uint64_t frame_index,
@@ -136,6 +146,32 @@ FVE_API int32_t fve_muxer_write_audio_aac(
 FVE_API int32_t fve_muxer_finalize(void* muxer);
 
 FVE_API void fve_destroy_mp4_muxer(void* muxer);
+
+FVE_API int32_t fve_probe_mf_h264(
+    void* dx11_device,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    uint32_t max_sessions,
+    fve_mf_probe_result* out_result);
+
+FVE_API int32_t fve_create_mf_h264_encoder(
+    const fve_encoder_config* config,
+    void** out_handle);
+
+FVE_API int32_t fve_create_mf_h264_packet_encoder(
+    const fve_encoder_config* config,
+    fve_packet_callback callback,
+    void* user_data,
+    uint8_t* out_sps_pps,
+    uint32_t sps_pps_capacity,
+    uint32_t* out_sps_pps_size,
+    uint32_t* out_profile_idc,
+    uint32_t* out_level_idc,
+    void** out_handle);
+
+FVE_API uint32_t fve_enum_adapter_names(wchar_t* buffer, uint32_t buffer_chars);
 
 FVE_API uint32_t fve_get_last_error_message(wchar_t* buffer, uint32_t buffer_chars);
 

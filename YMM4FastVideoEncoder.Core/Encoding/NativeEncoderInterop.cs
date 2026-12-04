@@ -74,13 +74,29 @@ internal static partial class NativeEncoderInterop
         public uint MaxDpbCapacity;
         public AdapterNameBuffer AdapterName;
 
-        public string GetAdapterName()
-        {
-            ReadOnlySpan<ushort> span = AdapterName;
-            var nullIndex = span.IndexOf((ushort)0);
-            var length = nullIndex >= 0 ? nullIndex : span.Length;
-            return new string(MemoryMarshal.Cast<ushort, char>(span[..length]));
-        }
+        public readonly string GetAdapterName() => ReadName(AdapterName);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FveMfProbeResult
+    {
+        public int Supported;
+        public int HResult;
+        public uint MaxSessions;
+        public uint Reserved;
+        public AdapterNameBuffer AdapterName;
+        public AdapterNameBuffer EncoderName;
+
+        public readonly string GetAdapterName() => ReadName(AdapterName);
+
+        public readonly string GetEncoderName() => ReadName(EncoderName);
+    }
+
+    private static string ReadName(ReadOnlySpan<ushort> span)
+    {
+        var nullIndex = span.IndexOf((ushort)0);
+        var length = nullIndex >= 0 ? nullIndex : span.Length;
+        return new string(MemoryMarshal.Cast<ushort, char>(span[..length]));
     }
 
     [LibraryImport(DllName, EntryPoint = "fve_probe_dx12_h264")]
@@ -98,6 +114,40 @@ internal static partial class NativeEncoderInterop
     internal static partial int FveCreateD3D12H264Encoder(
         in FveEncoderConfig config,
         out nint outHandle);
+
+    [LibraryImport(DllName, EntryPoint = "fve_probe_mf_h264")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveProbeMfH264(
+        nint device,
+        uint width,
+        uint height,
+        uint fpsNum,
+        uint fpsDen,
+        uint maxSessions,
+        out FveMfProbeResult outResult);
+
+    [LibraryImport(DllName, EntryPoint = "fve_create_mf_h264_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveCreateMfH264Encoder(
+        in FveEncoderConfig config,
+        out nint outHandle);
+
+    [LibraryImport(DllName, EntryPoint = "fve_create_mf_h264_packet_encoder")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static unsafe partial int FveCreateMfH264PacketEncoder(
+        in FveEncoderConfig config,
+        delegate* unmanaged[Cdecl]<nint, ulong, int, byte*, uint, void> callback,
+        nint userData,
+        byte* outSpsPps,
+        uint spsPpsCapacity,
+        out uint outSpsPpsSize,
+        out uint outProfileIdc,
+        out uint outLevelIdc,
+        out nint outHandle);
+
+    [LibraryImport(DllName, EntryPoint = "fve_enum_adapter_names")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial uint FveEnumAdapterNames(ref ushort buffer, uint bufferChars);
 
     [LibraryImport(DllName, EntryPoint = "fve_encode_dx11_texture")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -227,6 +277,15 @@ internal static partial class NativeEncoderInterop
     {
         Span<char> buffer = stackalloc char[512];
         var length = FveGetLastErrorMessage(
+            ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(buffer)),
+            (uint)buffer.Length);
+        return length > 0 ? new string(buffer[..(int)Math.Min(length, (uint)buffer.Length - 1)]) : string.Empty;
+    }
+
+    internal static string GetAdapterNames()
+    {
+        Span<char> buffer = stackalloc char[1024];
+        var length = FveEnumAdapterNames(
             ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(buffer)),
             (uint)buffer.Length);
         return length > 0 ? new string(buffer[..(int)Math.Min(length, (uint)buffer.Length - 1)]) : string.Empty;

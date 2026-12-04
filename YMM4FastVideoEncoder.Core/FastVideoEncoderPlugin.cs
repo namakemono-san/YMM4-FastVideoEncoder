@@ -19,6 +19,7 @@ namespace YMM4FastVideoEncoder.Core;
 public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
 {
     private const string LogPrefix = "[YMM4 Fast Video Encoder]";
+    internal const string EncoderOverrideVariable = "FVE_ENCODER";
 
     public string Name => "高速動画出力 (FVE)";
 
@@ -42,13 +43,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
     public IVideoFileWriter CreateVideoFileWriter(string path, VideoInfo videoInfo)
     {
         var fallback = FallbackWriters.Selected;
-        var canUseD3D12 = CanUseBuiltInD3D12(path, videoInfo);
+        var canUseNative = CanUseBuiltInD3D12(path, videoInfo);
         D3D12VideoEncoderSession.ProbeSummary encoderProbe = default;
+        EncoderBackend? nativeBackend = null;
         GraphicsDevices? probeDevices = null;
         var d3d11DevicePtr = nint.Zero;
         try
         {
-            if (canUseD3D12)
+            if (canUseNative)
             {
                 try
                 {
@@ -60,24 +62,20 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                     Log.Default.Write($"{LogPrefix} Failed to create D3D11 device for adapter matching: {ex.Message}");
                 }
 
-                encoderProbe = D3D12VideoEncoderSession.Probe(videoInfo, d3d11DevicePtr);
-                if (!encoderProbe.Supported)
-                {
-                    Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
-                    SentryReporter.ReportProbeFailure(encoderProbe, videoInfo);
-                    canUseD3D12 = false;
-                }
+                nativeBackend = SelectNativeBackend(videoInfo, d3d11DevicePtr, fallback, out encoderProbe);
             }
+
+            var gpuName = nativeBackend?.GpuName ?? encoderProbe.AdapterName ?? string.Empty;
 
             var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
             if (!accessorsOk)
             {
                 Log.Default.Write($"{LogPrefix} Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
-                SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, encoderProbe.AdapterName);
+                SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, gpuName);
             }
 
             SceneLocator.Result? cachedSceneProbe = null;
-            if (canUseD3D12 && accessorsOk && videoInfo.Hz > 0)
+            if (nativeBackend is not null && accessorsOk && videoInfo.Hz > 0)
             {
                 try
                 {
@@ -88,15 +86,16 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                         var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
                         var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
                         var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
-                        var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
+                        var (plannedSessions, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
+                        var sessionCount = Math.Min(plannedSessions, nativeBackend.SessionCap);
                         var canUseSingleSessionChunkCache = useChunkCache
                             && multiChunks.Count >= 1
                             && end - start >= 30
                             && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks, useCache);
                         if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                         {
-                            var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
-                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName, path);
+                            var multiBackend = nativeBackend;
+                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, gpuName, path);
                             var multiWriter = new ParallelD3D12VideoFileWriter(
                                 path,
                                 videoInfo,
@@ -108,8 +107,9 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                                 basePlan.VideoBoundaries,
                                 multiTiming,
                                 useCache,
-                                useChunkCache);
-                            Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
+                                useChunkCache,
+                                encoderBackend: multiBackend);
+                            Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount}, planned x{plannedSessions}, cap {multiBackend.SessionCap})");
                             Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
                             return multiWriter;
                         }
@@ -117,13 +117,13 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 }
                 catch (Exception ex)
                 {
-                    Log.Default.Write($"{LogPrefix} Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
-                    SentryReporter.ReportException("init_multi_d3d12", ex, videoInfo, encoderProbe.AdapterName);
+                    Log.Default.Write($"{LogPrefix} Failed to initialize {nativeBackend.DisplayName} multi-session encoder, falling back to single session.", ex);
+                    SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 ? "init_multi_mf" : "init_multi_d3d12", ex, videoInfo, gpuName);
                 }
             }
 
-            var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
-            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName, path);
+            var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, nativeBackend, gpuName);
+            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, gpuName, path);
 
             if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
             {
@@ -171,7 +171,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             {
                 timing.ParallelSkipReason = "init_error";
                 Log.Default.Write($"{LogPrefix} Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
-                SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
+                SentryReporter.ReportException("init_parallel", ex, videoInfo, gpuName);
                 return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
             }
         }
@@ -202,38 +202,67 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         return true;
     }
 
+    private static EncoderBackend? SelectNativeBackend(
+        VideoInfo videoInfo,
+        nint d3d11DevicePtr,
+        IVideoFileWriterPlugin fallback,
+        out D3D12VideoEncoderSession.ProbeSummary d3d12Probe)
+    {
+        var encoderOverride = Environment.GetEnvironmentVariable(EncoderOverrideVariable);
+        var forceMediaFoundation = string.Equals(encoderOverride, "mf", StringComparison.OrdinalIgnoreCase);
+        d3d12Probe = D3D12VideoEncoderSession.Probe(
+            videoInfo,
+            d3d11DevicePtr,
+            forceMediaFoundation ? $"D3D12 probe skipped by {EncoderOverrideVariable}={encoderOverride}" : null);
+        if (d3d12Probe.Supported)
+            return new EncoderBackend.D3D12H264(d3d12Probe.AdapterName);
+
+        var mfProbe = MediaFoundationH264Probe.Probe(videoInfo, d3d11DevicePtr);
+        if (!forceMediaFoundation)
+            SentryReporter.ReportProbeFailure(d3d12Probe, videoInfo, mfProbe);
+
+        if (mfProbe.Supported)
+        {
+            Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable ({d3d12Probe.Reason}), using Media Foundation hardware encoder \"{mfProbe.EncoderName}\" on {mfProbe.AdapterName} (max sessions {mfProbe.MaxSessions})");
+            return new EncoderBackend.MediaFoundationH264(mfProbe.AdapterName, mfProbe.EncoderName, mfProbe.MaxSessions);
+        }
+
+        Log.Default.Write($"{LogPrefix} No hardware encoder available, falling back to {fallback.Name}. D3D12: {d3d12Probe.Reason} / Media Foundation: {mfProbe.Reason} / adapters: {d3d12Probe.Adapters}");
+        return null;
+    }
+
     private static (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(
         string path,
         VideoInfo videoInfo,
         IVideoFileWriterPlugin fallback,
-        bool canUseD3D12,
-        D3D12VideoEncoderSession.ProbeSummary probe)
+        EncoderBackend? nativeBackend,
+        string gpuName)
     {
-        if (canUseD3D12 && probe.Supported)
+        if (nativeBackend is not null)
         {
             try
             {
-                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
+                var session = D3D12VideoEncoderSession.Create(path, videoInfo, nativeBackend);
                 var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
                 Log.Default.Write($"{LogPrefix} Using built-in encoder: {session.Backend.DisplayName}");
                 return (writer, session.Backend);
             }
             catch (Exception ex)
             {
-                Log.Default.Write($"{LogPrefix} Failed to initialize built-in D3D12 encoder, falling back to {fallback.Name}.", ex);
-                SentryReporter.ReportException("init_d3d12", ex, videoInfo, probe.AdapterName);
+                Log.Default.Write($"{LogPrefix} Failed to initialize built-in encoder {nativeBackend.DisplayName}, falling back to {fallback.Name}.", ex);
+                SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 ? "init_mf" : "init_d3d12", ex, videoInfo, gpuName);
             }
         }
 
         var fallbackBackend = new EncoderBackend.FallbackPlugin(fallback);
-        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo, probe.AdapterName, path);
+        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo, gpuName, path);
         try
         {
             return (fallback.CreateVideoFileWriter(path, videoInfo), fallbackBackend);
         }
         catch (Exception ex)
         {
-            SentryReporter.ReportException("init_fallback", ex, videoInfo, probe.AdapterName);
+            SentryReporter.ReportException("init_fallback", ex, videoInfo, gpuName);
             fallbackTiming.WriteLog("create_error");
             throw;
         }

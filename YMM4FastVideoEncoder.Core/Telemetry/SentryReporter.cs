@@ -162,7 +162,7 @@ internal static partial class SentryReporter
         EnqueueRawEnvelope(dsn, () => BuildTransactionEnvelope(dsn, $"export.{report.Writer}", report.TotalMs, traceStatus, tags, measurements, exportContext));
     }
 
-    public static void ReportProbeFailure(D3D12VideoEncoderSession.ProbeSummary probe, VideoInfo videoInfo)
+    public static void ReportProbeFailure(D3D12VideoEncoderSession.ProbeSummary probe, VideoInfo videoInfo, MediaFoundationH264Probe.Summary? mfProbe = null)
     {
         var extra = new Dictionary<string, object?>
         {
@@ -171,10 +171,23 @@ internal static partial class SentryReporter
                 ["hresult"] = $"0x{probe.HResult:X8}",
                 ["validation_flags"] = $"0x{probe.ValidationFlags:X8}",
                 ["support_flags"] = $"0x{probe.SupportFlags:X8}",
-                ["max_dpb_capacity"] = probe.MaxDpbCapacity
+                ["max_dpb_capacity"] = probe.MaxDpbCapacity,
+                ["adapters"] = RedactSensitiveText(probe.Adapters)
             }
         };
-        ReportWarning("probe", probe.Reason, videoInfo, probe.AdapterName, extra);
+        if (mfProbe is { } mf)
+        {
+            extra["mf_probe"] = new Dictionary<string, object?>
+            {
+                ["supported"] = mf.Supported,
+                ["hresult"] = $"0x{mf.HResult:X8}",
+                ["encoder"] = mf.EncoderName,
+                ["max_sessions"] = mf.MaxSessions,
+                ["reason"] = RedactSensitiveText(mf.Reason)
+            };
+        }
+        var gpuName = string.IsNullOrEmpty(mfProbe?.AdapterName) ? probe.AdapterName : mfProbe.Value.AdapterName;
+        ReportWarning("probe", probe.Reason, videoInfo, gpuName, extra);
     }
 
     public static void ReportWarning(

@@ -21,7 +21,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
     public uint LevelIdc { get; }
 
-    private D3D12PacketEncoderSession(Action<EncodedVideoPacket> onPacket, VideoInfo videoInfo, nint device)
+    private D3D12PacketEncoderSession(Action<EncodedVideoPacket> onPacket, VideoInfo videoInfo, nint device, EncoderBackend backend)
     {
         _onPacket = onPacket;
         _selfHandle = GCHandle.Alloc(this);
@@ -52,23 +52,40 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
             Span<byte> headerBuf = stackalloc byte[512];
             fixed (byte* headerPtr = headerBuf)
             {
-                var hr = NativeEncoderInterop.FveCreateD3D12H264PacketEncoder(
-                    in config,
-                    &OnNativePacket,
-                    GCHandle.ToIntPtr(_selfHandle),
-                    headerPtr,
-                    (uint)headerBuf.Length,
-                    out var headerSize,
-                    out var profileIdc,
-                    out var levelIdc,
-                    out _handle);
+                uint headerSize;
+                uint profileIdc;
+                uint levelIdc;
+                var hr = backend switch
+                {
+                    EncoderBackend.D3D12H264 => NativeEncoderInterop.FveCreateD3D12H264PacketEncoder(
+                        in config,
+                        &OnNativePacket,
+                        GCHandle.ToIntPtr(_selfHandle),
+                        headerPtr,
+                        (uint)headerBuf.Length,
+                        out headerSize,
+                        out profileIdc,
+                        out levelIdc,
+                        out _handle),
+                    EncoderBackend.MediaFoundationH264 => NativeEncoderInterop.FveCreateMfH264PacketEncoder(
+                        in config,
+                        &OnNativePacket,
+                        GCHandle.ToIntPtr(_selfHandle),
+                        headerPtr,
+                        (uint)headerBuf.Length,
+                        out headerSize,
+                        out profileIdc,
+                        out levelIdc,
+                        out _handle),
+                    EncoderBackend.FallbackPlugin => throw new ArgumentException("A fallback plugin is not a native encoder backend.", nameof(backend))
+                };
                 if (hr < 0 || _handle == 0)
                 {
                     var detail = NativeEncoderInterop.GetLastErrorMessage();
                     throw new InvalidOperationException(
                         string.IsNullOrEmpty(detail)
-                            ? $"Failed to initialize D3D12 packet encoder (0x{hr:X8})"
-                            : $"Failed to initialize D3D12 packet encoder: {detail}");
+                            ? $"Failed to initialize {backend.DisplayName} packet encoder (0x{hr:X8})"
+                            : $"Failed to initialize {backend.DisplayName} packet encoder: {detail}");
                 }
 
                 ProfileIdc = profileIdc;
@@ -84,8 +101,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         }
     }
 
-    public static D3D12PacketEncoderSession Create(VideoInfo videoInfo, Action<EncodedVideoPacket> onPacket, nint device = 0)
-        => new(onPacket, videoInfo, device);
+    public static D3D12PacketEncoderSession Create(VideoInfo videoInfo, Action<EncodedVideoPacket> onPacket, nint device = 0, EncoderBackend? backend = null)
+        => new(onPacket, videoInfo, device, backend ?? new EncoderBackend.D3D12H264(string.Empty));
 
     public void BeginChunk(ulong startFrameIndex, uint idrPicId)
     {
