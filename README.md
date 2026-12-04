@@ -1,7 +1,7 @@
 # YMM4 Fast Video Encoder
 
 **YMM4 Fast Video Encoder** は、**ゆっくりMovieMaker4**（以下、YMM4）の動画出力を高速化するプラグインです。  
-並列描画と Windows 11 標準のハードウェアエンコーダーを組み合わせ、NVIDIA・AMD・Intel の GPU で動作します。
+並列描画と Windows 標準のハードウェアエンコーダーを組み合わせ、NVIDIA・AMD・Intel の GPU で動作します。
 
 ## 書き出し時間の比較
 
@@ -19,7 +19,8 @@
 
 ## 動作環境
 
-- **OS**: Windows 11（64bit）
+- **OS**: Windows 10 / 11（64bit）
+  - Windows 11 では D3D12 Video Encode、Windows 10 では Media Foundation のハードウェアエンコーダーを使います。
 - **GPU**: ハードウェアエンコード（H.264）対応 GPU（NVIDIA GTX 10 以降 / AMD RX 5000 以降 / Intel Ice Lake 以降目安）
 - 非対応の環境やエラー発生時は、自動で「フォールバック時の出力」に切り替わります。
 

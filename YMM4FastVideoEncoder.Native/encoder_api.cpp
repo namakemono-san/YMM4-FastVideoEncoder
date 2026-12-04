@@ -1,5 +1,6 @@
 #include "encoder_api.h"
 #include "d3d12_h264_encoder.h"
+#include "mf_h264_encoder.h"
 #include "h264_headers.h"
 
 #include <algorithm>
@@ -107,7 +108,7 @@ FVE_API int32_t fve_create_dx12_h264_encoder(
             return hr;
         }
 
-        *out_handle = encoder.release();
+        *out_handle = static_cast<fve::video_encoder*>(encoder.release());
         return S_OK;
     });
 }
@@ -125,7 +126,7 @@ FVE_API int32_t fve_encode_dx11_texture(
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->encode_dx11_texture(
             static_cast<ID3D11Texture2D*>(dx11_texture),
@@ -151,7 +152,7 @@ FVE_API int32_t fve_encode_bgra_buffer(
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->encode_bgra_buffer(
             bgra_data,
@@ -177,7 +178,7 @@ FVE_API int32_t fve_write_audio_float(
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->write_audio_float(samples, sample_count, error);
         if (FAILED(hr))
@@ -200,7 +201,7 @@ FVE_API int32_t fve_write_audio_aac(
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->write_audio_aac(data, size, sample_frames, error);
         if (FAILED(hr))
@@ -219,7 +220,7 @@ FVE_API int32_t fve_finalize_encoder(void* handle)
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->finalize(error);
         if (FAILED(hr))
@@ -232,7 +233,7 @@ FVE_API void fve_destroy_encoder(void* handle)
 {
     try
     {
-        delete static_cast<fve::dx12_h264_encoder*>(handle);
+        delete static_cast<fve::video_encoder*>(handle);
     }
     catch (...)
     {
@@ -286,7 +287,7 @@ FVE_API int32_t fve_create_dx12_h264_packet_encoder(
             std::memcpy(out_sps_pps, sps_pps.data(), sps_pps.size());
         }
 
-        *out_handle = encoder.release();
+        *out_handle = static_cast<fve::video_encoder*>(encoder.release());
         return S_OK;
     });
 }
@@ -304,7 +305,7 @@ FVE_API int32_t fve_begin_chunk(
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->begin_chunk(start_frame_index, idr_pic_id, error);
         if (FAILED(hr))
@@ -323,7 +324,7 @@ FVE_API int32_t fve_flush_chunk(void* handle)
             return E_INVALIDARG;
         }
 
-        auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+        auto* encoder = static_cast<fve::video_encoder*>(handle);
         std::wstring error;
         const HRESULT hr = encoder->flush_chunk(error);
         if (FAILED(hr))
@@ -476,6 +477,138 @@ FVE_API void fve_destroy_mp4_muxer(void* muxer)
     }
     catch (...)
     {
+    }
+}
+
+FVE_API int32_t fve_probe_mf_h264(
+    void* dx11_device,
+    const uint32_t width,
+    const uint32_t height,
+    const uint32_t fps_num,
+    const uint32_t fps_den,
+    const uint32_t max_sessions,
+    fve_mf_probe_result* out_result)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!out_result)
+        {
+            set_last_error_text(L"out_result is null");
+            return E_POINTER;
+        }
+
+        std::wstring error;
+        const HRESULT hr = fve::probe_mf_h264_support(
+            static_cast<ID3D11Device*>(dx11_device),
+            width,
+            height,
+            fps_num,
+            fps_den,
+            max_sessions,
+            *out_result,
+            error);
+        if (FAILED(hr))
+            set_last_error_text(error);
+        return hr;
+    });
+}
+
+FVE_API int32_t fve_create_mf_h264_encoder(
+    const fve_encoder_config* config,
+    void** out_handle)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!config || !out_handle)
+        {
+            set_last_error_text(L"config or out_handle is null");
+            return E_POINTER;
+        }
+
+        *out_handle = nullptr;
+        auto encoder = std::make_unique<fve::mf_h264_encoder>();
+        std::wstring error;
+        if (const HRESULT hr = encoder->initialize(*config, error); FAILED(hr))
+        {
+            set_last_error_text(error);
+            return hr;
+        }
+
+        *out_handle = static_cast<fve::video_encoder*>(encoder.release());
+        return S_OK;
+    });
+}
+
+FVE_API int32_t fve_create_mf_h264_packet_encoder(
+    const fve_encoder_config* config,
+    const fve_packet_callback callback,
+    void* user_data,
+    uint8_t* out_sps_pps,
+    const uint32_t sps_pps_capacity,
+    uint32_t* out_sps_pps_size,
+    uint32_t* out_profile_idc,
+    uint32_t* out_level_idc,
+    void** out_handle)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!config || !callback || !out_handle)
+        {
+            set_last_error_text(L"config, callback, or out_handle is null");
+            return E_POINTER;
+        }
+
+        *out_handle = nullptr;
+        auto encoder = std::make_unique<fve::mf_h264_encoder>();
+        std::vector<uint8_t> sps_pps;
+        uint32_t profile_idc = 100;
+        uint32_t level_idc = 42;
+        std::wstring error;
+        if (const HRESULT hr = encoder->initialize_packet_mode(*config, callback, user_data, sps_pps, profile_idc, level_idc, error); FAILED(hr))
+        {
+            set_last_error_text(error);
+            return hr;
+        }
+
+        if (out_sps_pps_size)
+            *out_sps_pps_size = static_cast<uint32_t>(sps_pps.size());
+        if (out_profile_idc)
+            *out_profile_idc = profile_idc;
+        if (out_level_idc)
+            *out_level_idc = level_idc;
+        if (out_sps_pps && !sps_pps.empty())
+        {
+            if (sps_pps.size() > sps_pps_capacity)
+            {
+                set_last_error_text(L"SPS/PPS output buffer capacity is too small");
+                return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+            }
+            std::memcpy(out_sps_pps, sps_pps.data(), sps_pps.size());
+        }
+
+        *out_handle = static_cast<fve::video_encoder*>(encoder.release());
+        return S_OK;
+    });
+}
+
+FVE_API uint32_t fve_enum_adapter_names(wchar_t* buffer, const uint32_t buffer_chars)
+{
+    try
+    {
+        std::wstring names;
+        fve::enum_adapter_names(names);
+        if (!buffer || buffer_chars == 0)
+            return static_cast<uint32_t>(names.size());
+
+        const size_t copy_count = std::min<size_t>(names.size(), buffer_chars - 1);
+        if (copy_count > 0)
+            std::wmemcpy(buffer, names.data(), copy_count);
+        buffer[copy_count] = L'\0';
+        return static_cast<uint32_t>(copy_count);
+    }
+    catch (...)
+    {
+        return 0u;
     }
 }
 

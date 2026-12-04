@@ -39,6 +39,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly D3D12PacketEncoderSession?[] _sessions;
     private readonly List<EncodedVideoPacket>?[] _workerCaptureBuffers;
     private readonly D3D12Mp4Muxer _muxer;
+    private readonly EncoderBackend? _encoderBackend;
     private readonly Dictionary<ulong, EncodedVideoPacket> _pendingPackets = [];
     private readonly Queue<float[]> _pendingAudio = new();
     private readonly object _sync = new();
@@ -83,8 +84,10 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         ExportTiming timing,
         bool useItemRenderCache,
         bool useChunkDiffCache = false,
-        ChunkCacheStore? chunkCacheStore = null)
+        ChunkCacheStore? chunkCacheStore = null,
+        EncoderBackend? encoderBackend = null)
     {
+        _encoderBackend = encoderBackend;
         _scene = scene;
         _videoInfo = videoInfo;
         _startFrame = startFrame;
@@ -122,7 +125,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             Parallel.For(0, sessionCount, i =>
             {
                 var workerIdx = i;
-                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet));
+                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet), backend: _encoderBackend);
             });
 
             var firstSession = _sessions[0]!;
@@ -458,7 +461,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             {
                 lock (_fallbackPackets)
                     _fallbackPackets.Enqueue(p);
-            }, _fallbackDevices.D3D.Device.NativePointer);
+            }, _fallbackDevices.D3D.Device.NativePointer, _encoderBackend);
             if (!_fallbackEncoder.SpsPps.AsSpan().SequenceEqual(_spsPps))
                 throw new InvalidOperationException("H.264 SPS/PPS mismatch on sequential fallback encoder.");
             _fallbackEncoder.BeginChunk((ulong)frameOffset, (uint)(_startFrame + frameOffset) & 0xFFFFu);

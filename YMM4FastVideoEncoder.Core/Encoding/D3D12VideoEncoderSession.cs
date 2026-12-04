@@ -14,7 +14,8 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         int HResult = 0,
         uint ValidationFlags = 0,
         uint SupportFlags = 0,
-        uint MaxDpbCapacity = 0);
+        uint MaxDpbCapacity = 0,
+        string Adapters = "");
 
     internal readonly record struct VideoEncodingParameters(
         ulong TargetBitrate,
@@ -30,7 +31,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 
     public EncoderBackend Backend { get; }
 
-    private D3D12VideoEncoderSession(nint handle, EncoderBackend.D3D12H264 backend)
+    private D3D12VideoEncoderSession(nint handle, EncoderBackend backend)
     {
         _handle = handle;
         Backend = backend;
@@ -91,8 +92,17 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
             && (sampleRate is not (44100 or 48000)
                 || audioBitrateKbps is not (96 or 128 or 160 or 192));
 
-    public static ProbeSummary Probe(VideoInfo videoInfo, nint device = 0)
+    internal const int MinimumD3D12VideoEncodeBuild = 22000;
+
+    public static ProbeSummary Probe(VideoInfo videoInfo, nint device = 0, string? skipReason = null)
     {
+        var adapters = TryGetAdapterNames();
+        var osVersion = Environment.OSVersion.Version;
+        if (skipReason is null && osVersion.Build < MinimumD3D12VideoEncodeBuild)
+            skipReason = $"D3D12 Video Encode requires Windows 11 (OS build {osVersion.Build})";
+        if (skipReason is not null)
+            return new ProbeSummary(false, adapters, skipReason, Adapters: adapters);
+
         try
         {
             var fps = Math.Max(1, videoInfo.FPS);
@@ -105,19 +115,31 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                 out var result);
             var adapterName = result.GetAdapterName();
             if (hr >= 0 && result.Supported != 0)
-                return new ProbeSummary(true, adapterName, string.Empty, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity);
+                return new ProbeSummary(true, adapterName, string.Empty, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity, adapters);
 
             var detail = NativeEncoderInterop.GetLastErrorMessage();
             var reason = string.IsNullOrEmpty(detail) ? $"HRESULT=0x{hr:X8}" : detail;
-            return new ProbeSummary(false, adapterName, reason, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity);
+            return new ProbeSummary(false, string.IsNullOrEmpty(adapterName) ? adapters : adapterName, reason, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity, adapters);
         }
         catch (Exception ex)
         {
-            return new ProbeSummary(false, string.Empty, ex.Message);
+            return new ProbeSummary(false, adapters, ex.Message, Adapters: adapters);
         }
     }
 
-    public static D3D12VideoEncoderSession Create(string outputPath, VideoInfo videoInfo, string adapterName, nint device = 0)
+    private static string TryGetAdapterNames()
+    {
+        try
+        {
+            return NativeEncoderInterop.GetAdapterNames();
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    public static D3D12VideoEncoderSession Create(string outputPath, VideoInfo videoInfo, EncoderBackend backend, nint device = 0)
     {
         var fps = Math.Max(1, videoInfo.FPS);
         var videoParams = ResolveVideoEncodingParameters(videoInfo);
@@ -147,17 +169,22 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                 Flags = videoParams.RateControlFlag | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
             };
 
-            var hr = NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out created);
+            var hr = backend switch
+            {
+                EncoderBackend.D3D12H264 => NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out created),
+                EncoderBackend.MediaFoundationH264 => NativeEncoderInterop.FveCreateMfH264Encoder(in config, out created),
+                EncoderBackend.FallbackPlugin => throw new ArgumentException("A fallback plugin is not a native encoder backend.", nameof(backend))
+            };
             if (hr < 0 || created == 0)
             {
                 var detail = NativeEncoderInterop.GetLastErrorMessage();
                 throw new InvalidOperationException(
                     string.IsNullOrEmpty(detail)
-                        ? $"Failed to initialize D3D12 encoder (0x{hr:X8})"
-                        : $"Failed to initialize D3D12 encoder: {detail}");
+                        ? $"Failed to initialize {backend.DisplayName} encoder (0x{hr:X8})"
+                        : $"Failed to initialize {backend.DisplayName} encoder: {detail}");
             }
 
-            session = new D3D12VideoEncoderSession(created, new EncoderBackend.D3D12H264(adapterName));
+            session = new D3D12VideoEncoderSession(created, backend);
             created = 0;
 
             if (useFfmpegAac)

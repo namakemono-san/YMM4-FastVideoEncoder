@@ -28,17 +28,34 @@ public class D3D12EncoderTests
         Assert.True(ppsIndex > 8);
     }
 
-    [Fact]
-    public void D3D12Session_EncodesShortMp4WithDuplicateFramesWhenSupported()
+    private static EncoderBackend? ResolveBackend(string kind, VideoInfo videoInfo)
+    {
+        if (kind == "mf")
+        {
+            var mf = MediaFoundationH264Probe.Probe(videoInfo);
+            if (!mf.Supported)
+                return null;
+
+            Assert.InRange(mf.MaxSessions, 1, MediaFoundationH264Probe.MaxProbedSessions);
+            return new EncoderBackend.MediaFoundationH264(mf.AdapterName, mf.EncoderName, mf.MaxSessions);
+        }
+
+        var probe = D3D12VideoEncoderSession.Probe(videoInfo);
+        return probe.Supported ? new EncoderBackend.D3D12H264(probe.AdapterName) : null;
+    }
+
+    [Theory]
+    [InlineData("d3d12")]
+    [InlineData("mf")]
+    public void Session_EncodesShortMp4WithDuplicateFramesWhenSupported(string kind)
     {
         var videoInfo = new VideoInfo { Width = 640, Height = 360, FPS = 30, Hz = 48000 };
-        var probe = D3D12VideoEncoderSession.Probe(videoInfo);
-        if (!probe.Supported)
+        if (ResolveBackend(kind, videoInfo) is not { } backend)
             return;
 
-        Assert.True(probe.AdapterName.Length > 2);
+        Assert.True(backend.GpuName.Length > 2);
 
-        var tempPath = Path.Combine(Path.GetTempPath(), $"fve-d3d12-test-{Guid.NewGuid():N}.mp4");
+        var tempPath = Path.Combine(Path.GetTempPath(), $"fve-{kind}-test-{Guid.NewGuid():N}.mp4");
         try
         {
             var frame = new byte[videoInfo.Width * videoInfo.Height * 4];
@@ -52,7 +69,7 @@ public class D3D12EncoderTests
 
             var audio = new float[videoInfo.Hz / videoInfo.FPS * 2];
 
-            using (var session = D3D12VideoEncoderSession.Create(tempPath, videoInfo, probe.AdapterName))
+            using (var session = D3D12VideoEncoderSession.Create(tempPath, videoInfo, backend))
             {
                 session.EncodeBgraBuffer(frame, videoInfo.Width * 4, false);
                 session.WriteAudio(audio);
@@ -88,20 +105,21 @@ public class D3D12EncoderTests
         }
     }
 
-    [Fact]
-    public void MultiSessionChunkEncode_ConcatenatesIndependentIdrChunksIntoValidMp4()
+    [Theory]
+    [InlineData("d3d12")]
+    [InlineData("mf")]
+    public void MultiSessionChunkEncode_ConcatenatesIndependentIdrChunksIntoValidMp4(string kind)
     {
         var videoInfo = new VideoInfo { Width = 640, Height = 360, FPS = 30, Hz = 48000 };
-        var probe = D3D12VideoEncoderSession.Probe(videoInfo);
-        if (!probe.Supported)
+        if (ResolveBackend(kind, videoInfo) is not { } backend)
             return;
 
-        var tempPath = Path.Combine(Path.GetTempPath(), $"fve-d3d12-multi-{Guid.NewGuid():N}.mp4");
+        var tempPath = Path.Combine(Path.GetTempPath(), $"fve-{kind}-multi-{Guid.NewGuid():N}.mp4");
         try
         {
             var packets = new ConcurrentDictionary<ulong, EncodedVideoPacket>();
-            using var s0 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
-            using var s1 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p);
+            using var s0 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p, backend: backend);
+            using var s1 = D3D12PacketEncoderSession.Create(videoInfo, p => packets[p.FrameIndex] = p, backend: backend);
             Assert.Equal(s0.SpsPps, s1.SpsPps);
 
             var stride = videoInfo.Width * 4;

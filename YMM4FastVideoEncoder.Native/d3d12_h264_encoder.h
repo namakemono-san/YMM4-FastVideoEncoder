@@ -2,6 +2,7 @@
 
 #include "encoder_api.h"
 #include "mf_muxer.h"
+#include "video_encoder.h"
 
 #include <array>
 #include <cstdint>
@@ -25,14 +26,14 @@ namespace fve
         fve_probe_result& result,
         std::wstring& error_out);
 
-    class dx12_h264_encoder
+    class dx12_h264_encoder final : public video_encoder
     {
     public:
         static constexpr uint32_t k_slot_count = 4;
         static constexpr uint32_t k_dpb_count = 2;
 
         dx12_h264_encoder() = default;
-        ~dx12_h264_encoder();
+        ~dx12_h264_encoder() override;
 
         dx12_h264_encoder(const dx12_h264_encoder&) = delete;
         dx12_h264_encoder& operator=(const dx12_h264_encoder&) = delete;
@@ -48,13 +49,13 @@ namespace fve
             uint32_t& out_profile_idc,
             uint32_t& out_level_idc,
             std::wstring& error_out);
-        HRESULT begin_chunk(uint64_t start_frame_index, uint32_t idr_pic_id, std::wstring& error_out);
-        HRESULT flush_chunk(std::wstring& error_out);
-        HRESULT encode_dx11_texture(ID3D11Texture2D* texture, bool reuse_previous_input, std::wstring& error_out);
-        HRESULT encode_bgra_buffer(const uint8_t* bgra_data, uint32_t stride, bool reuse_previous_input, std::wstring& error_out);
-        HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out);
-        HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out);
-        HRESULT finalize(std::wstring& error_out);
+        HRESULT begin_chunk(uint64_t start_frame_index, uint32_t idr_pic_id, std::wstring& error_out) override;
+        HRESULT flush_chunk(std::wstring& error_out) override;
+        HRESULT encode_dx11_texture(ID3D11Texture2D* texture, bool reuse_previous_input, std::wstring& error_out) override;
+        HRESULT encode_bgra_buffer(const uint8_t* bgra_data, uint32_t stride, bool reuse_previous_input, std::wstring& error_out) override;
+        HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out) override;
+        HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out) override;
+        HRESULT finalize(std::wstring& error_out) override;
 
     private:
         struct frame_slot
