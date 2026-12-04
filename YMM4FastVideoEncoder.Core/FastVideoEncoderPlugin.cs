@@ -108,8 +108,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                                 basePlan.VideoBoundaries,
                                 multiTiming,
                                 useCache,
-                                useChunkCache,
-                                d3d11Device: d3d11DevicePtr);
+                                useChunkCache);
                             Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
                             Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
                             return multiWriter;
@@ -123,7 +122,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 }
             }
 
-            var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe, d3d11DevicePtr);
+            var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
             var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
 
             if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
@@ -208,14 +207,13 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         VideoInfo videoInfo,
         IVideoFileWriterPlugin fallback,
         bool canUseD3D12,
-        D3D12VideoEncoderSession.ProbeSummary probe,
-        nint d3d11DevicePtr)
+        D3D12VideoEncoderSession.ProbeSummary probe)
     {
         if (canUseD3D12 && probe.Supported)
         {
             try
             {
-                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName, d3d11DevicePtr);
+                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
                 var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
                 Log.Default.Write($"{LogPrefix} Using built-in encoder: {session.Backend.DisplayName}");
                 return (writer, session.Backend);

@@ -83,8 +83,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         ExportTiming timing,
         bool useItemRenderCache,
         bool useChunkDiffCache = false,
-        ChunkCacheStore? chunkCacheStore = null,
-        nint d3d11Device = 0)
+        ChunkCacheStore? chunkCacheStore = null)
     {
         _scene = scene;
         _videoInfo = videoInfo;
@@ -108,7 +107,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             Parallel.For(0, sessionCount, i =>
             {
                 var workerIdx = i;
-                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet), d3d11Device);
+                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet));
             });
 
             var firstSession = _sessions[0]!;
