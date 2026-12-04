@@ -83,6 +83,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly IVideoFileWriter _innerWriter;
     private readonly Scene _scene;
     private readonly RenderScheduler.Plan _plan;
+    private readonly PluginLaneDispatcher _lanes;
     private readonly ExportTiming _timing;
     private readonly bool _useItemRenderCache;
     private readonly StaticFrameDetector _staticFrameDetector;
@@ -104,7 +105,6 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly object _sync = new();
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task[] _workerTasks;
-    private int _nextChunkIndex = -1;
     private int _activeWorkers;
     private int _nextOutputFrame;
     private Exception? _workerError;
@@ -139,6 +139,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         _origin = new Vector2(_width / 2f, _height / 2f);
         _forwardAudio = innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Audio);
         _nextOutputFrame = plan.Start;
+        var (laneFlags, lanePlugins) = RenderScheduler.FindPluginLaneRanges(scene, plan.Chunks);
+        _lanes = new PluginLaneDispatcher(laneFlags);
+        timing.SetPluginLane(_lanes.LaneCount, plan.Chunks.Count, lanePlugins);
+        if (_lanes.LaneCount > 0)
+            Log.Default.Write($"[YMM4 Fast Video Encoder] Plugin lane: {_lanes.LaneCount}/{plan.Chunks.Count} chunks rendered on a single worker for {string.Join(", ", lanePlugins)}");
 
         _slotFrames = new int[plan.WindowSize];
         _slotDuplicate = new bool[plan.WindowSize];
@@ -222,7 +227,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             _activeWorkers = plan.Workers;
             _workerTasks = new Task[plan.Workers];
             for (var i = 0; i < plan.Workers; i++)
-                _workerTasks[i] = Task.Factory.StartNew(RunWorker, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            {
+                var workerIndex = i;
+                _workerTasks[i] = Task.Factory.StartNew(() => RunWorker(workerIndex), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
         }
         catch
         {
@@ -535,7 +543,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         _timing.Add(ExportTiming.Stage.EncodeWait, Stopwatch.GetElapsedTime(legacyStart));
     }
 
-    private void RunWorker()
+    private void RunWorker(int workerIndex)
     {
         ID3D11Texture2D?[]? workerSharedTextures = null;
         IDXGIKeyedMutex?[]? workerMutexes = null;
@@ -543,11 +551,16 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         {
             using var devices = new GraphicsDevices();
             using var context = devices.CreateContext();
-            if (!_scene.TryCreateVideoSource(context, out var source))
+            bool sourceCreated;
+            ITimelineSource? source;
+            lock (_lanes.SourceLock)
+                sourceCreated = _scene.TryCreateVideoSource(context, out source);
+            if (!sourceCreated || source is null)
                 throw new InvalidOperationException("Failed to create timeline source for rendering.");
 
             using var cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
-            using var ownedSource = source;
+            using var sourceRelease = _lanes.Own(source);
+            var ownedSource = source;
             var deviceContext = context.DeviceContext;
             using var target = deviceContext.CreateNotInitializedBitmap(_width, _height, BitmapOptions.Target | BitmapOptions.CannotDraw);
             using var targetSurface = _gpuSlots is not null ? target.Surface : null;
@@ -569,8 +582,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
             while (!_cancellation.IsCancellationRequested)
             {
-                var chunkIndex = Interlocked.Increment(ref _nextChunkIndex);
-                if (chunkIndex >= _plan.Chunks.Count)
+                if (!_lanes.TryTake(workerIndex == 0, out var chunkIndex))
                     break;
 
                 var (from, to) = _plan.Chunks[chunkIndex];

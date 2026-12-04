@@ -42,9 +42,7 @@ internal static class RenderScheduler
         if (!HasEvenDimensions(scene.Timeline.VideoInfo))
             return new Plan(start, end, 1, 1, false, [(start, end)], [], 0, "odd_dimensions");
 
-        var (hasVideoItems, videoBoundaries, maxConcurrentEffects, hasExternalPlugins) = AnalyzeTimeline(scene.Timeline, start, end);
-        if (hasExternalPlugins)
-            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "external_plugins");
+        var (hasVideoItems, videoBoundaries, maxConcurrentEffects) = AnalyzeTimeline(scene.Timeline, start, end);
         if (maxConcurrentEffects >= GpuSaturatedEffectThreshold)
             return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "gpu_saturated_effects");
         if (hasVideoItems && maxConcurrentEffects < 4)
@@ -309,10 +307,9 @@ internal static class RenderScheduler
         return memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
     }
 
-    private static (bool HasVideoItems, int[] VideoBoundaries, int MaxConcurrentEffects, bool HasExternalPlugins) AnalyzeTimeline(Timeline timeline, int start, int end)
+    private static (bool HasVideoItems, int[] VideoBoundaries, int MaxConcurrentEffects) AnalyzeTimeline(Timeline timeline, int start, int end)
     {
         var hasVideo = false;
-        var hasExternalPlugins = false;
         var boundaries = new SortedSet<int>();
         var effectDeltas = new SortedDictionary<int, int>();
 
@@ -325,9 +322,6 @@ internal static class RenderScheduler
             var itemEnd = Math.Min(end, item.Frame + Math.Max(1, item.Length));
             if (itemEnd <= itemStart)
                 continue;
-
-            if (!hasExternalPlugins && HasExternalPluginOnItem(item))
-                hasExternalPlugins = true;
 
             if (item is not IVideoItem videoItem)
                 continue;
@@ -358,88 +352,130 @@ internal static class RenderScheduler
                 maxConcurrent = current;
         }
 
-        return (hasVideo, [.. boundaries], maxConcurrent, hasExternalPlugins);
+        return (hasVideo, [.. boundaries], maxConcurrent);
     }
 
-    private static bool HasExternalPluginOnItem(IItem item)
+    public static (bool[] LaneFlags, string[] LanePlugins) FindPluginLaneRanges(Scene scene, IReadOnlyList<(int Start, int End)> ranges)
     {
-        if (!IsBuiltInAssembly(item.GetType().Assembly))
-            return true;
+        var flags = new bool[ranges.Count];
+        var lanePlugins = new SortedSet<string>(StringComparer.Ordinal);
+        var timeline = scene.Timeline;
+        foreach (var item in timeline.Items)
+        {
+            if (item.IsHidden || (item.Layer >= 0 && !timeline.LayerSettings.IsVisibles[item.Layer]))
+                continue;
 
+            var external = new HashSet<string>(StringComparer.Ordinal);
+            CollectExternalAssemblies(item, external);
+            external.RemoveWhere(ParallelSafePluginAssemblies.Contains);
+            if (external.Count == 0)
+                continue;
+
+            var itemStart = item.Frame;
+            var itemEnd = item.Frame + Math.Max(1, item.Length);
+            var overlaps = false;
+            for (var i = 0; i < ranges.Count; i++)
+            {
+                if (itemEnd <= ranges[i].Start || itemStart >= ranges[i].End)
+                    continue;
+
+                flags[i] = true;
+                overlaps = true;
+            }
+
+            if (overlaps)
+                lanePlugins.UnionWith(external);
+        }
+
+        return (flags, [.. lanePlugins]);
+    }
+
+    private static readonly HashSet<string> ParallelSafePluginAssemblies = new(StringComparer.Ordinal)
+    {
+        "YMM4LiquidGlass",
+        "YMM4RansomNote"
+    };
+
+    private static void CollectExternalAssemblies(IItem item, HashSet<string> names)
+    {
+        AddIfExternal(item, names);
         switch (item)
         {
             case ShapeItem shape:
-                if (!IsBuiltInObject(shape.ShapeParameter))
-                    return true;
-                if (shape.ShapeParameter is Animatable shapeAnim && HasExternalBrush(shapeAnim))
-                    return true;
+                AddIfExternal(shape.ShapeParameter, names);
+                if (shape.ShapeParameter is Animatable shapeAnim)
+                    CollectExternalBrushes(shapeAnim, names);
                 break;
 
             case EffectItem effectItem:
-                if (!IsBuiltInObject(effectItem.ShapeParameter))
-                    return true;
-                if (effectItem.ShapeParameter is Animatable effectShapeAnim && HasExternalBrush(effectShapeAnim))
-                    return true;
+                AddIfExternal(effectItem.ShapeParameter, names);
+                if (effectItem.ShapeParameter is Animatable effectShapeAnim)
+                    CollectExternalBrushes(effectShapeAnim, names);
                 break;
 
             case TachieItem tachie:
-                if (!IsBuiltInObject(tachie.TachieItemParameter) || !IsBuiltInObject(GetTachieCharacterParameter(tachie.Character)))
-                    return true;
+                AddIfExternal(tachie.TachieItemParameter, names);
+                AddIfExternal(GetTachieCharacterParameter(tachie.Character), names);
                 break;
 
             case TachieFaceItem face:
-                if (!IsBuiltInObject(face.TachieFaceParameter) || HasExternalEffects(face.TachieFaceEffects))
-                    return true;
+                AddIfExternal(face.TachieFaceParameter, names);
+                CollectExternalEffects(face.TachieFaceEffects, names);
                 break;
 
             case VoiceItem voice:
-                if (!IsBuiltInObject(voice.TachieFaceParameter)
-                    || HasExternalEffects(voice.JimakuVideoEffects)
-                    || HasExternalEffects(voice.TachieFaceEffects))
-                    return true;
+                AddIfExternal(voice.TachieFaceParameter, names);
+                CollectExternalEffects(voice.JimakuVideoEffects, names);
+                CollectExternalEffects(voice.TachieFaceEffects, names);
                 break;
         }
 
-        return item is IVideoItem videoItem && HasExternalEffects(videoItem.VideoEffects);
+        if (item is IVideoItem videoItem)
+            CollectExternalEffects(videoItem.VideoEffects, names);
     }
 
-    private static bool HasExternalEffects(IEnumerable<IVideoEffect> effects)
+    private static void CollectExternalEffects(IEnumerable<IVideoEffect> effects, HashSet<string> names)
     {
         foreach (var effect in effects)
         {
             if (!effect.IsEnabled)
                 continue;
-            if (!IsBuiltInAssembly(effect.GetType().Assembly))
-                return true;
-            if (effect is Animatable animatable && HasExternalBrush(animatable))
-                return true;
+            AddIfExternal(effect, names);
+            if (effect is Animatable animatable)
+                CollectExternalBrushes(animatable, names);
         }
-
-        return false;
     }
 
-    private static bool HasExternalBrush(Animatable animatable)
+    private static void CollectExternalBrushes(Animatable animatable, HashSet<string> names)
     {
         foreach (var child in YmmAccessors.GetAnimatables(animatable))
         {
-            var isExternal = child switch
+            switch (child)
             {
-                Brush brush => !IsBuiltInObject(brush.Parameter),
-                IBrushParameter brushParam => !IsBuiltInObject(brushParam),
-                Animatable nested => HasExternalBrush(nested),
-                _ => false
-            };
-            if (isExternal)
-                return true;
+                case Brush brush:
+                    AddIfExternal(brush.Parameter, names);
+                    break;
+                case IBrushParameter brushParam:
+                    AddIfExternal(brushParam, names);
+                    break;
+                case Animatable nested:
+                    CollectExternalBrushes(nested, names);
+                    break;
+            }
         }
+    }
 
-        return false;
+    private static void AddIfExternal(object? value, HashSet<string> names)
+    {
+        if (value is null)
+            return;
+
+        var assembly = value.GetType().Assembly;
+        if (!IsBuiltInAssembly(assembly))
+            names.Add(assembly.GetName().Name ?? "unknown");
     }
 
     private static object? GetTachieCharacterParameter(Character? character) => character?.TachieCharacterParameter;
-
-    private static bool IsBuiltInObject(object? value)
-        => value is null || IsBuiltInAssembly(value.GetType().Assembly);
 
     private static bool IsBuiltInAssembly(Assembly assembly)
     {

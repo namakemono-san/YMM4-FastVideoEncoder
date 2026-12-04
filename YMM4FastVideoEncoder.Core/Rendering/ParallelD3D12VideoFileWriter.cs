@@ -23,6 +23,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly int _totalFrames;
     private readonly IReadOnlyList<(int Start, int End)> _chunks;
     private readonly List<(int StartChunk, int EndChunk)> _chunkBatches;
+    private readonly PluginLaneDispatcher _lanes;
     private readonly ExportTiming _timing;
     private readonly bool _useItemRenderCache;
     private readonly ChunkCacheStore? _chunkCacheStore;
@@ -44,7 +45,6 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task[] _workerTasks;
     private readonly Task _muxTask;
-    private int _nextBatchIndex = -1;
     private int _nextOutputFrame;
     private int _activeWorkers;
     private int _audioFramesReceived;
@@ -91,6 +91,21 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         _totalFrames = endFrame - startFrame;
         _chunks = chunks;
         _chunkBatches = RenderScheduler.CreateChunkBatches(chunks, videoBoundaries, sessionCount);
+        var batchRanges = new List<(int Start, int End)>(_chunkBatches.Count);
+        foreach (var (firstChunk, endChunk) in _chunkBatches)
+            batchRanges.Add((chunks[firstChunk].Start, chunks[endChunk - 1].End));
+        var (laneFlags, lanePlugins) = RenderScheduler.FindPluginLaneRanges(scene, batchRanges);
+        _lanes = new PluginLaneDispatcher(laneFlags);
+        var laneChunks = 0;
+        for (var i = 0; i < laneFlags.Length; i++)
+        {
+            if (laneFlags[i])
+                laneChunks += _chunkBatches[i].EndChunk - _chunkBatches[i].StartChunk;
+        }
+
+        timing.SetPluginLane(laneChunks, chunks.Count, lanePlugins);
+        if (laneChunks > 0)
+            Log.Default.Write($"[YMM4 Fast Video Encoder] Plugin lane: {laneChunks}/{chunks.Count} chunks rendered on a single worker for {string.Join(", ", lanePlugins)}");
         _timing = timing;
         _useItemRenderCache = useItemRenderCache;
         _staticFrameDetector = new StaticFrameDetector(scene);
@@ -499,8 +514,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 
             while (!_cancellation.IsCancellationRequested)
             {
-                var batchIndex = Interlocked.Increment(ref _nextBatchIndex);
-                if (batchIndex >= _chunkBatches.Count)
+                if (!_lanes.TryTake(workerIndex == 0, out var batchIndex))
                     break;
 
                 var (batchStart, batchEnd) = _chunkBatches[batchIndex];
@@ -548,7 +562,10 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                     {
                         devices = new GraphicsDevices();
                         context = devices.CreateContext();
-                        if (!_scene.TryCreateVideoSource(context, out ownedSource))
+                        bool sourceCreated;
+                        lock (_lanes.SourceLock)
+                            sourceCreated = _scene.TryCreateVideoSource(context, out ownedSource);
+                        if (!sourceCreated || ownedSource is null)
                             throw new InvalidOperationException("Failed to create timeline source for rendering.");
 
                         cache = _useItemRenderCache ? new ItemRenderCache(_width, _height) : null;
@@ -639,7 +656,12 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             targetTexture?.Dispose();
             targetSurface?.Dispose();
             target?.Dispose();
-            ownedSource?.Dispose();
+            if (ownedSource is not null)
+            {
+                lock (_lanes.SourceLock)
+                    ownedSource.Dispose();
+            }
+
             cache?.Dispose();
             context?.Dispose();
             devices?.Dispose();

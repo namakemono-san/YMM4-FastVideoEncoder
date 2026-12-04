@@ -1,9 +1,56 @@
 using YMM4FastVideoEncoder.Core.Rendering;
+using YukkuriMovieMaker.Commons;
+using YukkuriMovieMaker.Exo;
+using YukkuriMovieMaker.Player.Video;
+using YukkuriMovieMaker.Plugin.Effects;
+using YukkuriMovieMaker.Project;
+using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Tests;
 
 public class RenderSchedulerTests
 {
+    private sealed class ExternalLaneEffect : VideoEffectBase
+    {
+        public override string Label => string.Empty;
+        public override IEnumerable<string> CreateExoVideoFilters(int keyFrameIndex, ExoOutputDescription exoOutputDescription) => [];
+        public override IVideoEffectProcessor CreateVideoEffect(IGraphicsDevicesAndContext devices) => throw new NotImplementedException();
+        protected override IEnumerable<IAnimatable> GetAnimatables() => [];
+    }
+
+    [Fact]
+    public void PluginLane_RoutesOnlyRangesWithEnabledPluginItemsToTheLaneWorker()
+    {
+        var timeline = new Timeline("メイン", 1920, 1080, 60, 48000, new TimelineVerticalLine());
+        var plain = new ImageItem { Frame = 0, Length = 600, Layer = 0 };
+        var plugin = new ImageItem { Frame = 130, Length = 100, Layer = 1 };
+        plugin.VideoEffects = plugin.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = true });
+        var disabled = new ImageItem { Frame = 400, Length = 100, Layer = 2 };
+        disabled.VideoEffects = disabled.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = false });
+        timeline.TryAddItems([plain, plugin, disabled], 0, 0);
+        var scenes = new Scenes(false);
+        scenes.AddScene(timeline);
+
+        var (flags, plugins) = RenderScheduler.FindPluginLaneRanges(
+            new Scene(timeline, scenes, []),
+            [(0, 120), (120, 240), (240, 360), (360, 480), (480, 600)]);
+
+        Assert.Equal(new[] { false, true, false, false, false }, flags);
+        Assert.Equal(new[] { typeof(RenderSchedulerTests).Assembly.GetName().Name }, plugins);
+
+        var normalOnly = new PluginLaneDispatcher([false, true, false, true, false]);
+        var normalTaken = new List<int>();
+        while (normalOnly.TryTake(false, out var index))
+            normalTaken.Add(index);
+        Assert.Equal(new[] { 0, 2, 4 }, normalTaken);
+
+        var laneFirst = new PluginLaneDispatcher([false, true, false, true, false]);
+        var laneTaken = new List<int>();
+        while (laneFirst.TryTake(true, out var index))
+            laneTaken.Add(index);
+        Assert.Equal(new[] { 1, 3, 0, 2, 4 }, laneTaken);
+    }
+
     [Fact]
     public void CreateChunks_CoversRangeContinuouslyAndRespectsVideoBoundaries()
     {
