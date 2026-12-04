@@ -254,6 +254,20 @@ namespace fve
             return S_OK;
         }
 
+        struct scoped_unmap
+        {
+            ID3D12Resource* resource = nullptr;
+
+            ~scoped_unmap()
+            {
+                if (resource)
+                {
+                    constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
+                    resource->Unmap(0, &empty_write);
+                }
+            }
+        };
+
         struct negotiated_encoder_caps
         {
             D3D12_VIDEO_ENCODER_RATE_CONTROL_VBR vbr{};
@@ -271,6 +285,8 @@ namespace fve
             D3D12_VIDEO_ENCODER_VALIDATION_FLAGS validation_flags = D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE;
             D3D12_VIDEO_ENCODER_SUPPORT_FLAGS support_flags = D3D12_VIDEO_ENCODER_SUPPORT_FLAG_NONE;
             DXGI_COLOR_SPACE_TYPE nv12_color_space = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+            uint32_t encoded_width = 0;
+            uint32_t encoded_height = 0;
             uint32_t max_dpb_capacity = 0;
             uint32_t max_subregions = 1;
             uint32_t bitstream_alignment = 1;
@@ -394,7 +410,7 @@ namespace fve
             };
 
             const uint64_t avg_bitrate = target_bitrate > 0 ? target_bitrate : 12000000ull;
-            const uint64_t max_bitrate = peak_bitrate >= avg_bitrate ? peak_bitrate : avg_bitrate * 3ull / 2ull;
+            const uint64_t max_bitrate = peak_bitrate > avg_bitrate ? peak_bitrate : avg_bitrate * 3ull / 2ull;
             const uint32_t safe_qp = std::clamp(qp > 0 ? qp : 20u, 10u, 45u);
 
             caps.vbr = {};
@@ -432,7 +448,37 @@ namespace fve
                 };
             }
 
-            const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = width, .Height = height };
+            uint32_t enc_w = width;
+            uint32_t enc_h = height;
+            D3D12_FEATURE_DATA_VIDEO_ENCODER_OUTPUT_RESOLUTION_RATIOS_COUNT ratios_count{};
+            ratios_count.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+            D3D12_FEATURE_DATA_VIDEO_ENCODER_OUTPUT_RESOLUTION out_res{};
+            out_res.Codec = D3D12_VIDEO_ENCODER_CODEC_H264;
+            std::vector<D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_RATIO_DESC> ratios;
+            if (SUCCEEDED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_OUTPUT_RESOLUTION_RATIOS_COUNT, &ratios_count, sizeof(ratios_count)))
+                && ratios_count.ResolutionRatiosCount > 0)
+            {
+                ratios.resize(ratios_count.ResolutionRatiosCount);
+                out_res.ResolutionRatiosCount = ratios_count.ResolutionRatiosCount;
+                out_res.pResolutionRatios = ratios.data();
+            }
+            if (SUCCEEDED(video_device->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_OUTPUT_RESOLUTION, &out_res, sizeof(out_res)))
+                && out_res.IsSupported)
+            {
+                const uint32_t mult_w = std::max(1u, out_res.ResolutionWidthMultipleRequirement);
+                const uint32_t mult_h = std::max(1u, out_res.ResolutionHeightMultipleRequirement);
+                const uint32_t aligned_w = static_cast<uint32_t>(align_up(width, mult_w));
+                const uint32_t aligned_h = static_cast<uint32_t>(align_up(height, mult_h));
+                if (aligned_w <= align_up(width, 16u) && aligned_h <= align_up(height, 16u))
+                {
+                    enc_w = aligned_w;
+                    enc_h = aligned_h;
+                }
+            }
+            caps.encoded_width = enc_w;
+            caps.encoded_height = enc_h;
+
+            const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = enc_w, .Height = enc_h };
             bool support_ok = false;
 
             for (const auto rc_mode : rc_candidates)
@@ -564,11 +610,18 @@ namespace fve
                             support1.ValidationFlags == D3D12_VIDEO_ENCODER_VALIDATION_FLAG_NONE)
                         {
                             caps.rate_control_flags = support1.RateControl.Flags;
+                            caps.support_flags = support1.SupportFlags;
                             caps.use_rate_control_ext1 = 1;
                             caps.profile = s1_profile;
                             caps.level = s1_level;
                             caps.max_subregions = std::max(1u, s1_limits.MaxSubregionsNumber);
                         }
+                    }
+
+                    if (caps.profile == D3D12_VIDEO_ENCODER_PROFILE_H264_MAIN)
+                    {
+                        caps.codec_config.ConfigurationFlags &=
+                            ~D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264_FLAG_USE_ADAPTIVE_8x8_TRANSFORM;
                     }
 
                     support_ok = true;
@@ -796,6 +849,8 @@ namespace fve
 
         h264_profile_ = caps.profile;
         h264_level_ = caps.level;
+        encoded_width_ = caps.encoded_width > 0 ? caps.encoded_width : width_;
+        encoded_height_ = caps.encoded_height > 0 ? caps.encoded_height : height_;
         h264_config_ = caps.codec_config;
         h264_gop_ = caps.gop;
         rate_control_mode_ = caps.rate_control_mode;
@@ -921,7 +976,7 @@ namespace fve
             return hr;
         }
 
-        const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = width_, .Height = height_ };
+        const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = encoded_width_, .Height = encoded_height_ };
         D3D12_VIDEO_ENCODER_HEAP_DESC heap_desc{};
         heap_desc.NodeMask = 0;
         heap_desc.Flags = D3D12_VIDEO_ENCODER_HEAP_FLAG_NONE;
@@ -946,7 +1001,7 @@ namespace fve
         constexpr auto dpb_flags = D3D12_RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
         if (require_texture_arrays_)
         {
-            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, k_dpb_count, dpb_flags);
+            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, encoded_width_, encoded_height_, k_dpb_count, dpb_flags);
             hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &dpb_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpb_array_));
             if (FAILED(hr))
             {
@@ -956,7 +1011,7 @@ namespace fve
         }
         else
         {
-            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, 1, dpb_flags);
+            const auto dpb_desc = make_texture_desc(DXGI_FORMAT_NV12, encoded_width_, encoded_height_, 1, dpb_flags);
             for (uint32_t i = 0; i < k_dpb_count; ++i)
             {
                 hr = device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &dpb_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dpb_textures_[i]));
@@ -968,14 +1023,14 @@ namespace fve
             }
         }
 
-        const uint64_t min_bitstream = std::max(4ull * 1024ull * 1024ull, static_cast<uint64_t>(width_) * height_ * 2ull);
+        const uint64_t min_bitstream = std::max(4ull * 1024ull * 1024ull, static_cast<uint64_t>(encoded_width_) * encoded_height_ * 2ull);
         bitstream_buffer_size_ = align_up(min_bitstream, std::max<uint64_t>(caps.bitstream_alignment, 65536ull));
         raw_metadata_buffer_size_ = align_up(caps.max_metadata_size, std::max<uint64_t>(caps.metadata_alignment, 4096ull));
         const uint64_t resolved_need = sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA) +
             static_cast<uint64_t>(max_subregions_) * sizeof(D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA);
         resolved_metadata_buffer_size_ = align_up(resolved_need, 4096ull);
 
-        const auto nv12_desc = make_texture_desc(DXGI_FORMAT_NV12, width_, height_, 1, D3D12_RESOURCE_FLAG_NONE);
+        const auto nv12_desc = make_texture_desc(DXGI_FORMAT_NV12, encoded_width_, encoded_height_, 1, D3D12_RESOURCE_FLAG_NONE);
         const auto bs_desc = make_buffer_desc(bitstream_buffer_size_);
         const auto raw_meta_desc = make_buffer_desc(raw_metadata_buffer_size_);
         const auto resolved_meta_desc = make_buffer_desc(resolved_metadata_buffer_size_);
@@ -1108,7 +1163,8 @@ namespace fve
 
         current_frame_index_ = start_frame_index;
         frame_in_gop_ = 0;
-        idr_pic_id_ = idr_pic_id & 1u;
+        idr_pic_id_base_ = idr_pic_id & 0xFFFFu;
+        chunk_start_frame_index_ = start_frame_index;
         force_next_idr_ = true;
         last_valid_nv12_slot_ = -1;
         return S_OK;
@@ -1364,7 +1420,7 @@ namespace fve
                     return hr;
             }
 
-            dx11_context4_->CopyResource(slots_[slot_idx].shared_bgra_dx11.Get(), texture);
+            dx11_context4_->CopySubresourceRegion(slots_[slot_idx].shared_bgra_dx11.Get(), 0, 0, 0, 0, texture, 0, nullptr);
             ++shared_fence_value_;
             hr = dx11_context4_->Signal(dx11_fence_.Get(), shared_fence_value_);
             if (FAILED(hr))
@@ -1489,7 +1545,7 @@ namespace fve
             D3D12_VIDEO_PROCESS_OUTPUT_STREAM_ARGUMENTS vp_out_args{};
             vp_out_args.OutputStream[0].pTexture2D = slot.nv12_input.Get();
             vp_out_args.OutputStream[0].Subresource = 0;
-            vp_out_args.TargetRectangle = { .left = 0, .top = 0, .right = static_cast<LONG>(width_), .bottom = static_cast<LONG>(height_) };
+            vp_out_args.TargetRectangle = { .left = 0, .top = 0, .right = static_cast<LONG>(encoded_width_), .bottom = static_cast<LONG>(encoded_height_) };
 
             vp_cmd_list_->ProcessFrames(video_processor_.Get(), &vp_out_args, 1, &vp_in_args);
 
@@ -1541,8 +1597,7 @@ namespace fve
         const bool is_idr = force_next_idr_ || frame_in_gop_ >= h264_gop_.GOPLength;
         if (is_idr)
         {
-            if (!force_next_idr_)
-                idr_pic_id_ = idr_pic_id_ + 1u & 1u;
+            idr_pic_id_ = (idr_pic_id_base_ + static_cast<uint32_t>(current_frame_index_ - chunk_start_frame_index_)) & 0xFFFFu;
             force_next_idr_ = false;
             frame_in_gop_ = 0;
         }
@@ -1634,7 +1689,7 @@ namespace fve
             in_args.SequenceControlDesc.RateControl.ConfigParams.DataSize = sizeof(cqp_config_);
             in_args.SequenceControlDesc.RateControl.ConfigParams.pConfiguration_CQP = &cqp_config_;
         }
-        in_args.SequenceControlDesc.PictureTargetResolution = { .Width = width_, .Height = height_ };
+        in_args.SequenceControlDesc.PictureTargetResolution = { .Width = encoded_width_, .Height = encoded_height_ };
         in_args.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
         in_args.SequenceControlDesc.CodecGopSequence.DataSize = sizeof(h264_gop_);
         in_args.SequenceControlDesc.CodecGopSequence.pH264GroupOfPictures = &h264_gop_;
@@ -1690,7 +1745,7 @@ namespace fve
         resolve_in.EncoderProfile.DataSize = sizeof(h264_profile_);
         resolve_in.EncoderProfile.pH264Profile = &h264_profile_;
         resolve_in.EncoderInputFormat = DXGI_FORMAT_NV12;
-        resolve_in.EncodedPictureEffectiveResolution = { .Width = width_, .Height = height_ };
+        resolve_in.EncodedPictureEffectiveResolution = { .Width = encoded_width_, .Height = encoded_height_ };
         resolve_in.HWLayoutMetadata.pBuffer = slot.raw_metadata.Get();
         resolve_in.HWLayoutMetadata.Offset = 0;
 
@@ -1838,41 +1893,40 @@ namespace fve
         }
 
         D3D12_VIDEO_ENCODER_OUTPUT_METADATA meta{};
-        std::memcpy(&meta, mapped, sizeof(meta));
-
         slot.subregion_ranges.clear();
         uint64_t end_offset = 0;
         bool subregion_overflow = false;
-
-        if (meta.EncodeErrorFlags == 0)
         {
-            if (meta.WrittenSubregionsCount > max_subregions_)
+            scoped_unmap unmap_guard{ slot.resolved_metadata.Get() };
+            std::memcpy(&meta, mapped, sizeof(meta));
+
+            if (meta.EncodeErrorFlags == 0)
             {
-                subregion_overflow = true;
-            }
-            else
-            {
-                const auto* subs = reinterpret_cast<const D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA*>(
-                    static_cast<const uint8_t*>(mapped) + sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA));
-                uint64_t cursor = 0;
-                for (uint64_t i = 0; i < meta.WrittenSubregionsCount; ++i)
+                if (meta.WrittenSubregionsCount > max_subregions_)
                 {
-                    if (subs[i].bSize > subs[i].bStartOffset)
-                    {
-                        const uint64_t payload_offset = cursor + subs[i].bStartOffset;
-                        const uint64_t payload_size = subs[i].bSize - subs[i].bStartOffset;
-                        slot.subregion_ranges.emplace_back(payload_offset, payload_size);
-                    }
-                    cursor += subs[i].bSize;
+                    subregion_overflow = true;
                 }
-                end_offset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
-                if (slot.subregion_ranges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
-                    slot.subregion_ranges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
+                else
+                {
+                    const auto* subs = reinterpret_cast<const D3D12_VIDEO_ENCODER_FRAME_SUBREGION_METADATA*>(
+                        static_cast<const uint8_t*>(mapped) + sizeof(D3D12_VIDEO_ENCODER_OUTPUT_METADATA));
+                    uint64_t cursor = 0;
+                    for (uint64_t i = 0; i < meta.WrittenSubregionsCount; ++i)
+                    {
+                        if (subs[i].bSize > subs[i].bStartOffset)
+                        {
+                            const uint64_t payload_offset = cursor + subs[i].bStartOffset;
+                            const uint64_t payload_size = subs[i].bSize - subs[i].bStartOffset;
+                            slot.subregion_ranges.emplace_back(payload_offset, payload_size);
+                        }
+                        cursor += subs[i].bSize;
+                    }
+                    end_offset = std::max(cursor, meta.EncodedBitstreamWrittenBytesCount);
+                    if (slot.subregion_ranges.empty() && meta.EncodedBitstreamWrittenBytesCount > 0)
+                        slot.subregion_ranges.emplace_back(0, meta.EncodedBitstreamWrittenBytesCount);
+                }
             }
         }
-
-        constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
-        slot.resolved_metadata->Unmap(0, &empty_write);
 
         if (meta.EncodeErrorFlags != 0)
         {
@@ -1962,38 +2016,38 @@ namespace fve
             return hr;
         }
 
-        const auto* base = static_cast<const uint8_t*>(mapped);
-        if (slot.subregion_ranges.size() == 1)
         {
-            const auto [offset, size] = slot.subregion_ranges[0];
-            if (packet_callback_)
+            scoped_unmap unmap_guard{ slot.bitstream_readback.Get() };
+            const auto* base = static_cast<const uint8_t*>(mapped);
+            if (slot.subregion_ranges.size() == 1)
             {
-                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
-                hr = S_OK;
+                const auto [offset, size] = slot.subregion_ranges[0];
+                if (packet_callback_)
+                {
+                    packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
+                    hr = S_OK;
+                }
+                else
+                {
+                    hr = muxer_.write_video_frame(base + offset, size, slot.frame_index, slot.is_idr, error_out);
+                }
             }
             else
             {
-                hr = muxer_.write_video_frame(base + offset, size, slot.frame_index, slot.is_idr, error_out);
+                nal_scratch_.clear();
+                for (const auto& [offset, size] : slot.subregion_ranges)
+                    nal_scratch_.insert(nal_scratch_.end(), base + offset, base + offset + size);
+                if (packet_callback_)
+                {
+                    packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nal_scratch_.data(), static_cast<uint32_t>(nal_scratch_.size()));
+                    hr = S_OK;
+                }
+                else
+                {
+                    hr = muxer_.write_video_frame(nal_scratch_.data(), nal_scratch_.size(), slot.frame_index, slot.is_idr, error_out);
+                }
             }
         }
-        else
-        {
-            nal_scratch_.clear();
-            for (const auto& [offset, size] : slot.subregion_ranges)
-                nal_scratch_.insert(nal_scratch_.end(), base + offset, base + offset + size);
-            if (packet_callback_)
-            {
-                packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nal_scratch_.data(), static_cast<uint32_t>(nal_scratch_.size()));
-                hr = S_OK;
-            }
-            else
-            {
-                hr = muxer_.write_video_frame(nal_scratch_.data(), nal_scratch_.size(), slot.frame_index, slot.is_idr, error_out);
-            }
-        }
-
-        constexpr D3D12_RANGE empty_write{ .Begin = 0, .End = 0 };
-        slot.bitstream_readback->Unmap(0, &empty_write);
         return hr;
     }
 

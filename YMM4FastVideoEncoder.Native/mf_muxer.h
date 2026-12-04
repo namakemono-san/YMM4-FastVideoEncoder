@@ -62,6 +62,7 @@ namespace fve
         uint64_t state_flags_ = 0;
         DWORD video_stream_index_ = 0;
         DWORD audio_stream_index_ = 0;
+        DWORD com_init_thread_id_ = 0;
         uint32_t fps_num_ = 60;
         uint32_t fps_den_ = 1;
         uint32_t audio_sample_rate_ = 48000;

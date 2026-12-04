@@ -160,12 +160,16 @@ namespace fve
         DXGI_COLOR_SPACE_TYPE nv12_color_space_ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
         uint32_t width_ = 0;
         uint32_t height_ = 0;
+        uint32_t encoded_width_ = 0;
+        uint32_t encoded_height_ = 0;
         uint32_t fps_num_ = 60;
         uint32_t fps_den_ = 1;
         uint32_t gop_length_ = 120;
         uint32_t max_subregions_ = 1;
         uint32_t frame_in_gop_ = 0;
         uint32_t idr_pic_id_ = 0;
+        uint32_t idr_pic_id_base_ = 0;
+        uint64_t chunk_start_frame_index_ = 0;
         uint32_t prev_frame_num_ = 0;
         uint32_t prev_poc_ = 0;
         int32_t last_valid_nv12_slot_ = -1;

@@ -44,6 +44,20 @@ namespace fve
                 error_out = format_hr(step, hr);
             return hr;
         }
+
+        int aac_sample_rate_index(const uint32_t sample_rate) noexcept
+        {
+            constexpr uint32_t k_rates[] = {
+                96000u, 88200u, 64000u, 48000u, 44100u, 32000u,
+                24000u, 22050u, 16000u, 12000u, 11025u, 8000u
+            };
+            for (int i = 0; i < static_cast<int>(std::size(k_rates)); ++i)
+            {
+                if (k_rates[i] == sample_rate)
+                    return i;
+            }
+            return -1;
+        }
     }
 
     mf_muxer::~mf_muxer()
@@ -62,6 +76,11 @@ namespace fve
         {
             if (config.audio_passthrough != 0)
             {
+                if (aac_sample_rate_index(audio_sample_rate_) < 0 || audio_channels_ > 7u)
+                {
+                    error_out = L"Unsupported audio sample rate or channel count for AAC passthrough";
+                    return E_INVALIDARG;
+                }
                 state_flags_ |= k_flag_has_audio | k_flag_audio_passthrough;
             }
             else
@@ -83,6 +102,7 @@ namespace fve
         if (const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); SUCCEEDED(com_hr))
         {
             state_flags_ |= k_flag_com_initialized;
+            com_init_thread_id_ = GetCurrentThreadId();
         }
         else if (com_hr != RPC_E_CHANGED_MODE)
         {
@@ -164,7 +184,9 @@ namespace fve
             if (FAILED(hr = check_hr(MFCreateMediaType(&audio_out_type), L"MFCreateMediaType(audioOut)", error_out)))
                 return hr;
 
-            const uint32_t bitrate = config.audio_bitrate > 0 ? config.audio_bitrate : 192000;
+            const uint32_t bitrate = config.audio_bitrate > 0 ? config.audio_bitrate : 192000u;
+            const uint32_t avg_bytes = std::max(1u, bitrate / 8u);
+            const uint32_t profile_level = (audio_sample_rate_ > 48000u || audio_channels_ > 2u) ? 0x2Bu : 0x29u;
             if (FAILED(hr = check_hr(audio_out_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), L"SetGUID(Audio)", error_out)))
                 return hr;
             if (FAILED(hr = check_hr(audio_out_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC), L"SetGUID(AAC)", error_out)))
@@ -175,12 +197,28 @@ namespace fve
                 return hr;
             if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels_), L"SetUINT32(ChOut)", error_out)))
                 return hr;
-            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitrate / 8), L"SetUINT32(AvgBytesOut)", error_out)))
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg_bytes), L"SetUINT32(AvgBytesOut)", error_out)))
                 return hr;
             if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0), L"SetUINT32(AacPayload)", error_out)))
                 return hr;
-            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29), L"SetUINT32(AacProfile)", error_out)))
+            if (FAILED(hr = check_hr(audio_out_type->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, profile_level), L"SetUINT32(AacProfile)", error_out)))
                 return hr;
+
+            if ((state_flags_ & k_flag_audio_passthrough) != 0)
+            {
+                const auto freq_idx = static_cast<uint8_t>(aac_sample_rate_index(audio_sample_rate_));
+                const uint8_t user_data[14] = {
+                    0x00, 0x00,
+                    static_cast<uint8_t>(profile_level & 0xFFu), 0x00,
+                    0x00, 0x00,
+                    0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00,
+                    static_cast<uint8_t>((2u << 3) | (freq_idx >> 1)),
+                    static_cast<uint8_t>(((freq_idx & 1u) << 7) | ((audio_channels_ & 0x0Fu) << 3))
+                };
+                if (FAILED(hr = check_hr(audio_out_type->SetBlob(MF_MT_USER_DATA, user_data, sizeof(user_data)), L"SetBlob(AacUserData)", error_out)))
+                    return hr;
+            }
 
             if (FAILED(hr = check_hr(sink_writer_->AddStream(audio_out_type.Get(), &audio_stream_index_), L"AddStream(audio)", error_out)))
                 return hr;
@@ -409,8 +447,10 @@ namespace fve
         }
         if ((state_flags_ & k_flag_com_initialized) != 0)
         {
-            CoUninitialize();
+            if (GetCurrentThreadId() == com_init_thread_id_)
+                CoUninitialize();
             state_flags_ &= ~k_flag_com_initialized;
+            com_init_thread_id_ = 0;
         }
     }
 }
