@@ -60,16 +60,24 @@ namespace fve
         sps_pps_annex_b_ = config.sps_pps_annex_b;
         if (audio_sample_rate_ > 0 && audio_channels_ > 0)
         {
-            if (audio_sample_rate_ != 44100u && audio_sample_rate_ != 48000u)
+            if (config.audio_passthrough != 0)
             {
-                error_out = L"Unsupported audio sample rate for MF AAC encoder";
-                return E_INVALIDARG;
+                state_flags_ |= k_flag_has_audio | k_flag_audio_passthrough;
             }
-            state_flags_ |= k_flag_has_audio;
+            else
+            {
+                if (audio_sample_rate_ != 44100u && audio_sample_rate_ != 48000u)
+                {
+                    error_out = L"Unsupported audio sample rate for MF AAC encoder";
+                    return E_INVALIDARG;
+                }
+                state_flags_ |= k_flag_has_audio;
+                state_flags_ &= ~k_flag_audio_passthrough;
+            }
         }
         else
         {
-            state_flags_ &= ~k_flag_has_audio;
+            state_flags_ &= ~(k_flag_has_audio | k_flag_audio_passthrough);
         }
 
         if (const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); SUCCEEDED(com_hr))
@@ -177,28 +185,36 @@ namespace fve
             if (FAILED(hr = check_hr(sink_writer_->AddStream(audio_out_type.Get(), &audio_stream_index_), L"AddStream(audio)", error_out)))
                 return hr;
 
-            Microsoft::WRL::ComPtr<IMFMediaType> audio_in_type;
-            if (FAILED(hr = check_hr(MFCreateMediaType(&audio_in_type), L"MFCreateMediaType(audioIn)", error_out)))
-                return hr;
+            if ((state_flags_ & k_flag_audio_passthrough) != 0)
+            {
+                if (FAILED(hr = check_hr(sink_writer_->SetInputMediaType(audio_stream_index_, audio_out_type.Get(), nullptr), L"SetInputMediaType(audioAac)", error_out)))
+                    return hr;
+            }
+            else
+            {
+                Microsoft::WRL::ComPtr<IMFMediaType> audio_in_type;
+                if (FAILED(hr = check_hr(MFCreateMediaType(&audio_in_type), L"MFCreateMediaType(audioIn)", error_out)))
+                    return hr;
 
-            const uint32_t block_align = audio_channels_ * 2;
-            if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), L"SetGUID(AudioIn)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM), L"SetGUID(PCM)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16), L"SetUINT32(BitsIn)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_sample_rate_), L"SetUINT32(RateIn)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels_), L"SetUINT32(ChIn)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align), L"SetUINT32(BlockAlign)", error_out)))
-                return hr;
-            if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_sample_rate_ * block_align), L"SetUINT32(AvgBytesIn)", error_out)))
-                return hr;
+                const uint32_t block_align = audio_channels_ * 2;
+                if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), L"SetGUID(AudioIn)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM), L"SetGUID(PCM)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16), L"SetUINT32(BitsIn)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_sample_rate_), L"SetUINT32(RateIn)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels_), L"SetUINT32(ChIn)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align), L"SetUINT32(BlockAlign)", error_out)))
+                    return hr;
+                if (FAILED(hr = check_hr(audio_in_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_sample_rate_ * block_align), L"SetUINT32(AvgBytesIn)", error_out)))
+                    return hr;
 
-            if (FAILED(hr = check_hr(sink_writer_->SetInputMediaType(audio_stream_index_, audio_in_type.Get(), nullptr), L"SetInputMediaType(audio)", error_out)))
-                return hr;
+                if (FAILED(hr = check_hr(sink_writer_->SetInputMediaType(audio_stream_index_, audio_in_type.Get(), nullptr), L"SetInputMediaType(audio)", error_out)))
+                    return hr;
+            }
         }
 
         return check_hr(sink_writer_->BeginWriting(), L"BeginWriting", error_out);
@@ -267,7 +283,7 @@ namespace fve
         std::scoped_lock lock(write_mutex_);
         if ((state_flags_ & k_flag_has_audio) == 0 || sample_count == 0)
             return S_OK;
-        if (!sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
+        if (!sink_writer_ || (state_flags_ & (k_flag_finalized | k_flag_audio_passthrough)) != 0)
             return E_UNEXPECTED;
 
         const uint32_t frame_count = sample_count / audio_channels_;
@@ -312,6 +328,54 @@ namespace fve
         hr = check_hr(sink_writer_->WriteSample(audio_stream_index_, sample.Get()), L"WriteSample(audio)", error_out);
         if (SUCCEEDED(hr))
             total_audio_frames_ += frame_count;
+        return hr;
+    }
+
+    HRESULT mf_muxer::write_audio_aac(const uint8_t* data, const uint32_t size, const uint32_t sample_frames, std::wstring& error_out)
+    {
+        if (size > 0 && data == nullptr)
+            return E_INVALIDARG;
+
+        std::scoped_lock lock(write_mutex_);
+        if ((state_flags_ & k_flag_has_audio) == 0 || size == 0 || sample_frames == 0)
+            return S_OK;
+        if ((state_flags_ & k_flag_audio_passthrough) == 0 || !sink_writer_ || (state_flags_ & k_flag_finalized) != 0)
+            return E_UNEXPECTED;
+
+        Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+        HRESULT hr = check_hr(MFCreateMemoryBuffer(size, &buffer), L"MFCreateMemoryBuffer(audioAac)", error_out);
+        if (FAILED(hr))
+            return hr;
+
+        BYTE* dest = nullptr;
+        if (FAILED(hr = check_hr(buffer->Lock(&dest, nullptr, nullptr), L"IMFMediaBuffer::Lock(audioAac)", error_out)))
+            return hr;
+
+        std::memcpy(dest, data, size);
+        if (FAILED(hr = check_hr(buffer->Unlock(), L"IMFMediaBuffer::Unlock(audioAac)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(buffer->SetCurrentLength(size), L"SetCurrentLength(audioAac)", error_out)))
+            return hr;
+
+        Microsoft::WRL::ComPtr<IMFSample> sample;
+        if (FAILED(hr = check_hr(MFCreateSample(&sample), L"MFCreateSample(audioAac)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(sample->AddBuffer(buffer.Get()), L"AddBuffer(audioAac)", error_out)))
+            return hr;
+
+        const uint64_t pts = mul_div_64(total_audio_frames_, 10000000ull, audio_sample_rate_);
+        const uint64_t next_pts = mul_div_64(total_audio_frames_ + sample_frames, 10000000ull, audio_sample_rate_);
+
+        if (FAILED(hr = check_hr(sample->SetSampleTime(static_cast<LONGLONG>(pts)), L"SetSampleTime(audioAac)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(sample->SetSampleDuration(static_cast<LONGLONG>(next_pts - pts)), L"SetSampleDuration(audioAac)", error_out)))
+            return hr;
+        if (FAILED(hr = check_hr(sample->SetUINT32(MFSampleExtension_CleanPoint, 1), L"SetUINT32(CleanPointAudio)", error_out)))
+            return hr;
+
+        hr = check_hr(sink_writer_->WriteSample(audio_stream_index_, sample.Get()), L"WriteSample(audioAac)", error_out);
+        if (SUCCEEDED(hr))
+            total_audio_frames_ += sample_frames;
         return hr;
     }
 

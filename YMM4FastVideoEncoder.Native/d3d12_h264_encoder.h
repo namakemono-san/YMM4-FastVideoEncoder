@@ -53,6 +53,7 @@ namespace fve
         HRESULT encode_dx11_texture(ID3D11Texture2D* texture, bool reuse_previous_input, std::wstring& error_out);
         HRESULT encode_bgra_buffer(const uint8_t* bgra_data, uint32_t stride, bool reuse_previous_input, std::wstring& error_out);
         HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out);
+        HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out);
         HRESULT finalize(std::wstring& error_out);
 
     private:

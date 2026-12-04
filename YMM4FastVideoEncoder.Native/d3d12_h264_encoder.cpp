@@ -289,6 +289,7 @@ namespace fve
             const uint64_t target_bitrate,
             const uint64_t peak_bitrate,
             const uint32_t qp,
+            const uint32_t preferred_rc_mode,
             negotiated_encoder_caps& caps,
             std::wstring& error_out)
         {
@@ -409,11 +410,27 @@ namespace fve
                 .ConstantQP_InterPredictedFrame_BiDirectionalRef = std::min(safe_qp + 4u, 51u)
             };
 
-            constexpr D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rc_candidates[] = {
+            std::array<D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE, 3> rc_candidates{
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR,
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR,
                 D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CQP
             };
+            if (preferred_rc_mode == fve_rc_mode_cbr)
+            {
+                rc_candidates = {
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR,
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR,
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CQP
+                };
+            }
+            else if (preferred_rc_mode == fve_rc_mode_cqp)
+            {
+                rc_candidates = {
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CQP,
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR,
+                    D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_CBR
+                };
+            }
 
             const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res_desc{ .Width = width, .Height = height };
             bool support_ok = false;
@@ -667,7 +684,7 @@ namespace fve
         const uint64_t peak_bitrate = target_bitrate + target_bitrate / 2ull;
 
         negotiated_encoder_caps caps{};
-        hr = negotiate_capabilities(video_device.Get(), width, height, safe_fps_num, safe_fps_den, gop_length, target_bitrate, peak_bitrate, 20u, caps, error_out);
+        hr = negotiate_capabilities(video_device.Get(), width, height, safe_fps_num, safe_fps_den, gop_length, target_bitrate, peak_bitrate, 20u, fve_rc_mode_vbr, caps, error_out);
         result.hresult = hr;
         result.validation_flags = static_cast<uint32_t>(caps.validation_flags);
         result.support_flags = static_cast<uint32_t>(caps.support_flags);
@@ -708,7 +725,7 @@ namespace fve
             .audio_sample_rate = config.audio_sample_rate,
             .audio_channels = config.audio_channels,
             .audio_bitrate = config.audio_bitrate,
-            .reserved = 0
+            .audio_passthrough = (config.flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u
         };
 
         return muxer_.initialize(mux_config, error_out);
@@ -771,6 +788,7 @@ namespace fve
             config.target_bitrate,
             config.peak_bitrate,
             config.qp,
+            config.flags & fve_rc_mode_mask,
             caps,
             error_out);
         if (FAILED(hr))
@@ -1982,6 +2000,11 @@ namespace fve
     HRESULT dx12_h264_encoder::write_audio_float(const float* samples, const uint32_t sample_count, std::wstring& error_out)
     {
         return muxer_.write_audio_float(samples, sample_count, error_out);
+    }
+
+    HRESULT dx12_h264_encoder::write_audio_aac(const uint8_t* data, const uint32_t size, const uint32_t sample_frames, std::wstring& error_out)
+    {
+        return muxer_.write_audio_aac(data, size, sample_frames, error_out);
     }
 
     HRESULT dx12_h264_encoder::finalize(std::wstring& error_out)

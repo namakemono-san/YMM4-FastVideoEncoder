@@ -25,8 +25,14 @@ struct fve_encoder_config
     uint32_t audio_bitrate;
     uint32_t gop_length;
     uint32_t qp;
-    uint32_t reserved;
+    uint32_t flags;
 };
+
+static constexpr uint32_t fve_rc_mode_mask = 0xFFu;
+static constexpr uint32_t fve_rc_mode_vbr = 0u;
+static constexpr uint32_t fve_rc_mode_cbr = 1u;
+static constexpr uint32_t fve_rc_mode_cqp = 2u;
+static constexpr uint32_t fve_flag_audio_aac_passthrough = 1u << 8;
 
 struct fve_probe_result
 {
@@ -73,6 +79,12 @@ FVE_API int32_t fve_write_audio_float(
     const float* samples,
     uint32_t sample_count);
 
+FVE_API int32_t fve_write_audio_aac(
+    void* handle,
+    const uint8_t* data,
+    uint32_t size,
+    uint32_t sample_frames);
+
 FVE_API int32_t fve_finalize_encoder(void* handle);
 
 FVE_API void fve_destroy_encoder(void* handle);
@@ -114,6 +126,12 @@ FVE_API int32_t fve_muxer_write_audio_float(
     void* muxer,
     const float* samples,
     uint32_t sample_count);
+
+FVE_API int32_t fve_muxer_write_audio_aac(
+    void* muxer,
+    const uint8_t* data,
+    uint32_t size,
+    uint32_t sample_frames);
 
 FVE_API int32_t fve_muxer_finalize(void* muxer);
 

@@ -24,7 +24,7 @@ namespace fve
         uint32_t audio_sample_rate = 48000;
         uint32_t audio_channels = 2;
         uint32_t audio_bitrate = 192000;
-        uint32_t reserved = 0;
+        uint32_t audio_passthrough = 0;
     };
 
     class mf_muxer
@@ -41,6 +41,7 @@ namespace fve
         HRESULT initialize(const mf_muxer_config& config, std::wstring& error_out);
         HRESULT write_video_frame(const uint8_t* data, size_t size, uint64_t frame_index, bool is_idr, std::wstring& error_out);
         HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out);
+        HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out);
         HRESULT finalize(std::wstring& error_out);
 
     private:
@@ -49,6 +50,7 @@ namespace fve
         static constexpr uint64_t k_flag_finalized = 1ull << 2;
         static constexpr uint64_t k_flag_com_initialized = 1ull << 3;
         static constexpr uint64_t k_flag_has_video_sample = 1ull << 4;
+        static constexpr uint64_t k_flag_audio_passthrough = 1ull << 5;
 
         void shutdown();
 

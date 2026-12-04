@@ -144,6 +144,27 @@ FVE_API int32_t fve_write_audio_float(
     return hr;
 }
 
+FVE_API int32_t fve_write_audio_aac(
+    void* handle,
+    const uint8_t* data,
+    const uint32_t size,
+    const uint32_t sample_frames)
+{
+    clear_last_error_text();
+    if (!handle)
+    {
+        set_last_error_text(L"encoder handle is null");
+        return E_INVALIDARG;
+    }
+
+    auto* encoder = static_cast<fve::dx12_h264_encoder*>(handle);
+    std::wstring error;
+    const HRESULT hr = encoder->write_audio_aac(data, size, sample_frames, error);
+    if (FAILED(hr))
+        set_last_error_text(error);
+    return hr;
+}
+
 FVE_API int32_t fve_finalize_encoder(void* handle)
 {
     clear_last_error_text();
@@ -283,7 +304,7 @@ FVE_API int32_t fve_create_mp4_muxer(
         .audio_sample_rate = config->audio_sample_rate,
         .audio_channels = config->audio_channels,
         .audio_bitrate = config->audio_bitrate,
-        .reserved = 0
+        .audio_passthrough = (config->flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u
     };
     if (sps_pps && sps_pps_size > 0)
         mux_config.sps_pps_annex_b.assign(sps_pps, sps_pps + sps_pps_size);
@@ -336,6 +357,27 @@ FVE_API int32_t fve_muxer_write_audio_float(
     auto* instance = static_cast<fve::mf_muxer*>(muxer);
     std::wstring error;
     const HRESULT hr = instance->write_audio_float(samples, sample_count, error);
+    if (FAILED(hr))
+        set_last_error_text(error);
+    return hr;
+}
+
+FVE_API int32_t fve_muxer_write_audio_aac(
+    void* muxer,
+    const uint8_t* data,
+    const uint32_t size,
+    const uint32_t sample_frames)
+{
+    clear_last_error_text();
+    if (!muxer)
+    {
+        set_last_error_text(L"muxer handle is null");
+        return E_INVALIDARG;
+    }
+
+    auto* instance = static_cast<fve::mf_muxer*>(muxer);
+    std::wstring error;
+    const HRESULT hr = instance->write_audio_aac(data, size, sample_frames, error);
     if (FAILED(hr))
         set_last_error_text(error);
     return hr;
