@@ -22,6 +22,8 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
 
     public string GpuName { get; } = gpuName;
 
+    public string? ParallelSkipReason { get; set; }
+
     public void Add(Stage stage, TimeSpan elapsed)
     {
         lock (_gate)
@@ -56,7 +58,7 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         }
 
         var message = FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} total_ms={Format(total)}");
+            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"}");
         Log.Default.Write(message);
 
         SentryReporter.ReportExportSummary(new SentryReporter.ExportReport(
@@ -79,7 +81,8 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
             cacheBakes,
             skippedFrames,
             chunkHits,
-            chunkMisses));
+            chunkMisses,
+            ParallelSkipReason));
     }
 
     private static string Format(TimeSpan? elapsed)

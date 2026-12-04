@@ -23,7 +23,8 @@ internal static class RenderScheduler
         bool UseGpuRing,
         IReadOnlyList<(int Start, int End)> Chunks,
         int[] VideoBoundaries,
-        ulong AvailableVramBytes);
+        ulong AvailableVramBytes,
+        string? SequentialReason = null);
 
     private const int MinParallelFrames = 30;
     private const int MinGpuSlotsPerWorker = 4;
@@ -36,16 +37,22 @@ internal static class RenderScheduler
     public static Plan CreatePlan(Scene scene, int start, int end, bool supportsBitmapWriter)
     {
         var frameCount = end - start;
-        if (frameCount < MinParallelFrames || !HasEvenDimensions(scene.Timeline.VideoInfo))
-            return new Plan(start, end, 1, 1, false, [(start, end)], [], 0);
+        if (frameCount < MinParallelFrames)
+            return new Plan(start, end, 1, 1, false, [(start, end)], [], 0, "short_range");
+        if (!HasEvenDimensions(scene.Timeline.VideoInfo))
+            return new Plan(start, end, 1, 1, false, [(start, end)], [], 0, "odd_dimensions");
 
         var (hasVideoItems, videoBoundaries, maxConcurrentEffects, hasExternalPlugins) = AnalyzeTimeline(scene.Timeline, start, end);
-        if (hasExternalPlugins || maxConcurrentEffects >= GpuSaturatedEffectThreshold || (hasVideoItems && maxConcurrentEffects < 4))
-            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0);
+        if (hasExternalPlugins)
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "external_plugins");
+        if (maxConcurrentEffects >= GpuSaturatedEffectThreshold)
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "gpu_saturated_effects");
+        if (hasVideoItems && maxConcurrentEffects < 4)
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "video_light_effects");
 
         var cpuLimit = Math.Min(4, Math.Min(frameCount, Math.Max(1, Environment.ProcessorCount / 2)));
         if (cpuLimit < 2)
-            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0);
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, 0, "cpu_cores");
 
         var availableVram = QueryAvailableVramBytes();
         var frameBytes = (ulong)scene.Width * (ulong)scene.Height * 4UL;
@@ -54,7 +61,7 @@ internal static class RenderScheduler
             ? (int)Math.Clamp(availableVram / 2UL / workerReserveBytes, 1UL, (ulong)cpuLimit)
             : 1;
         if (vramWorkers < 2)
-            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram);
+            return new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram, "vram");
 
         var gpuRingBudget = availableVram / 5UL;
         var maxGpuWindow = supportsBitmapWriter && frameBytes > 0
@@ -103,7 +110,7 @@ internal static class RenderScheduler
         var chunks = CreateChunks(start, end, chunkFrames, videoBoundaries);
         workers = Math.Min(workers, chunks.Count);
         return workers < 2
-            ? new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram)
+            ? new Plan(start, end, 1, 1, false, [(start, end)], videoBoundaries, availableVram, "few_chunks")
             : new Plan(start, end, workers, windowSize, useGpuRing, chunks, videoBoundaries, availableVram);
     }
 

@@ -37,7 +37,8 @@ internal static partial class SentryReporter
         long CacheBakes,
         long SkippedFrames,
         long ChunkHits,
-        long ChunkMisses);
+        long ChunkMisses,
+        string? ParallelSkipReason = null);
 
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
@@ -92,6 +93,7 @@ internal static partial class SentryReporter
         tags["status"] = report.Status;
         tags["cache_on"] = report.UseItemRenderCache ? "true" : "false";
         tags["diff_cache_on"] = report.UseChunkDiffCache ? "true" : "false";
+        tags["parallel_skip"] = report.ParallelSkipReason ?? "none";
 
         var measurements = new Dictionary<string, Dictionary<string, object>>
         {
@@ -192,7 +194,7 @@ internal static partial class SentryReporter
         var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
         var gpu = string.IsNullOrWhiteSpace(report.GpuName) ? "unknown" : RedactSensitiveText(report.GpuName).Replace('"', '\'');
         return FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1}");
+            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1} parallel_skip={report.ParallelSkipReason ?? "none"}");
     }
 
     internal static bool TryParseDsn(string? rawDsn, out ParsedDsn parsed)

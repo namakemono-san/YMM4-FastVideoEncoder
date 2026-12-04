@@ -127,10 +127,18 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
 
             if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
+            {
+                timing.ParallelSkipReason = !innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video)
+                    ? "writer_no_video"
+                    : !accessorsOk
+                        ? "accessor"
+                        : "no_audio_rate";
                 return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+            }
 
             if (!RenderScheduler.HasEvenDimensions(videoInfo))
             {
+                timing.ParallelSkipReason = "odd_dimensions";
                 Log.Default.Write($"{LogPrefix} Resolution {videoInfo.Width}x{videoInfo.Height} is not even, exporting sequentially via {backend.DisplayName}");
                 return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
             }
@@ -140,6 +148,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 var probe = cachedSceneProbe ?? SceneLocator.Probe(videoInfo);
                 if (probe.Scene is not { } parallelScene)
                 {
+                    timing.ParallelSkipReason = "scene_not_found";
                     Log.Default.Write($"{LogPrefix} Exporting sequentially via {backend.DisplayName}: {probe.Reason}");
                     return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
                 }
@@ -149,6 +158,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
                 if (plan.Workers < 2)
                 {
+                    timing.ParallelSkipReason = plan.SequentialReason ?? "single_worker";
                     Log.Default.Write($"{LogPrefix} Parallel rendering not applicable, exporting sequentially via {backend.DisplayName} ({rangeEnd - rangeStart} frames)");
                     return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
                 }
@@ -160,6 +170,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             }
             catch (Exception ex)
             {
+                timing.ParallelSkipReason = "init_error";
                 Log.Default.Write($"{LogPrefix} Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
                 SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
                 return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
