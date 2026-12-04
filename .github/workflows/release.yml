@@ -80,4 +80,4 @@ jobs:
           name: ${{ github.ref_name }}
           artifacts: ${{ env.PLUGIN_NAME }}.ymme
           draft: true
-          prerelease: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
