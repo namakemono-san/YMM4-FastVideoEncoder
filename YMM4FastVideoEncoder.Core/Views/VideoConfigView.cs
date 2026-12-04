@@ -183,12 +183,15 @@ internal sealed class VideoConfigView : UserControl
 
         AddSeparator(grid, row++);
 
+        var diffCacheToggle = CreateToggle(settings, nameof(FastVideoEncoderSettings.UseChunkDiffCache));
+        diffCacheToggle.IsEnabled = settings.UseBuiltInD3D12Encoder;
         var encoderToggle = CreateToggle(
             settings,
             nameof(FastVideoEncoderSettings.UseBuiltInD3D12Encoder),
             () =>
             {
                 SyncEncodingControls();
+                diffCacheToggle.IsEnabled = settings.UseBuiltInD3D12Encoder;
                 fallbackExpander.IsExpanded = !settings.UseBuiltInD3D12Encoder;
             });
         var cacheToggle = CreateToggle(settings, nameof(FastVideoEncoderSettings.UseItemRenderCache));
@@ -202,7 +205,6 @@ internal sealed class VideoConfigView : UserControl
             "静止アイテムを再利用して高速化します（オフで完全一致）",
             cacheToggle);
 
-        var diffCacheToggle = CreateToggle(settings, nameof(FastVideoEncoderSettings.UseChunkDiffCache));
         var telemetryToggle = CreateToggle(settings, nameof(FastVideoEncoderSettings.SendAnonymousTelemetry));
         AddSwitchPairRow(
             grid,
