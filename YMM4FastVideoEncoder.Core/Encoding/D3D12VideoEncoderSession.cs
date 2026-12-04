@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Vortice.Direct3D11;
+using YMM4FastVideoEncoder.Core.Settings;
 using YukkuriMovieMaker.Project;
 
 namespace YMM4FastVideoEncoder.Core.Encoding;
@@ -15,15 +16,23 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         uint SupportFlags = 0,
         uint MaxDpbCapacity = 0);
 
+    internal readonly record struct VideoEncodingParameters(
+        ulong TargetBitrate,
+        ulong PeakBitrate,
+        uint Qp,
+        uint RateControlFlag);
+
     private nint _handle;
+    private FfmpegAacAudioBridge? _audioBridge;
     private bool _finalized;
     private bool _disposed;
 
     public EncoderBackend Backend { get; }
 
-    private D3D12VideoEncoderSession(nint handle, EncoderBackend.D3D12H264 backend)
+    private D3D12VideoEncoderSession(nint handle, FfmpegAacAudioBridge? audioBridge, EncoderBackend.D3D12H264 backend)
     {
         _handle = handle;
+        _audioBridge = audioBridge;
         Backend = backend;
     }
 
@@ -36,6 +45,48 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         var estimated = (ulong)(pixelsPerSecond * 0.10);
         return Math.Clamp(estimated, 2_000_000UL, 50_000_000UL);
     }
+
+    public static VideoEncodingParameters ResolveVideoEncodingParameters(VideoInfo videoInfo)
+    {
+        var settings = FastVideoEncoderSettings.Default;
+        var autoTarget = ComputeTargetBitrate(videoInfo.Width, videoInfo.Height, Math.Max(1, videoInfo.FPS));
+        if (settings.VideoBitRateMode == FveVideoBitRateMode.Auto)
+            return new VideoEncodingParameters(autoTarget, autoTarget + autoTarget / 2UL, 20u, NativeEncoderInterop.FveRcModeVbr);
+
+        var customTarget = (ulong)Math.Clamp(settings.VideoBitrateKbps, 500, 100_000) * 1000UL;
+        return settings.VideoBitRateControlMode switch
+        {
+            FveVideoBitRateControlMode.Cbr => new VideoEncodingParameters(customTarget, customTarget, 20u, NativeEncoderInterop.FveRcModeCbr),
+            FveVideoBitRateControlMode.Quality => new VideoEncodingParameters(autoTarget, autoTarget + autoTarget / 2UL, MapQualityToQp(settings.VideoQuality), NativeEncoderInterop.FveRcModeCqp),
+            _ => new VideoEncodingParameters(customTarget, customTarget + customTarget / 2UL, 20u, NativeEncoderInterop.FveRcModeVbr)
+        };
+    }
+
+    public static uint MapQualityToQp(int quality)
+    {
+        var clamped = Math.Clamp(quality, 1, 100);
+        return (uint)Math.Clamp((int)Math.Round(45.0 - (clamped - 1) * 35.0 / 99.0), 10, 45);
+    }
+
+    public static int ResolveAudioBitrateKbps() => FastVideoEncoderSettings.Default.AudioBitRate switch
+    {
+        FveAudioBitRate.Kb32 => 32,
+        FveAudioBitRate.Kb96 => 96,
+        FveAudioBitRate.Kb128 => 128,
+        FveAudioBitRate.Kb160 => 160,
+        FveAudioBitRate.Kb192 => 192,
+        FveAudioBitRate.Kb256 => 256,
+        FveAudioBitRate.Kb320 => 320,
+        FveAudioBitRate.Kb384 => 384,
+        FveAudioBitRate.Kb512 => 512,
+        FveAudioBitRate.Kb576 => 576,
+        _ => 192
+    };
+
+    public static bool NeedsFfmpegAac(int sampleRate, int audioBitrateKbps)
+        => sampleRate > 0
+            && (sampleRate is not (44100 or 48000)
+                || audioBitrateKbps is not (96 or 128 or 160 or 192));
 
     public static ProbeSummary Probe(VideoInfo videoInfo, nint device = 0)
     {
@@ -66,16 +117,19 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
     public static D3D12VideoEncoderSession Create(string outputPath, VideoInfo videoInfo, string adapterName, nint device = 0)
     {
         var fps = Math.Max(1, videoInfo.FPS);
-        var targetBitrate = ComputeTargetBitrate(videoInfo.Width, videoInfo.Height, fps);
-        var peakBitrate = targetBitrate + targetBitrate / 2UL;
+        var videoParams = ResolveVideoEncodingParameters(videoInfo);
+        var audioBitrateKbps = ResolveAudioBitrateKbps();
+        var useFfmpegAac = NeedsFfmpegAac(videoInfo.Hz, audioBitrateKbps);
         var gopLength = (uint)Math.Clamp(fps * 2, 30, 120);
         var pathPtr = Marshal.StringToHGlobalUni(outputPath);
+        nint created = 0;
+        FfmpegAacAudioBridge? audioBridge = null;
         try
         {
             var config = new NativeEncoderInterop.FveEncoderConfig
             {
-                TargetBitrate = targetBitrate,
-                PeakBitrate = peakBitrate,
+                TargetBitrate = videoParams.TargetBitrate,
+                PeakBitrate = videoParams.PeakBitrate,
                 D3D11Device = device,
                 OutputPath = pathPtr,
                 Width = (uint)videoInfo.Width,
@@ -84,23 +138,46 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                 FpsDen = 1u,
                 AudioSampleRate = videoInfo.Hz > 0 ? (uint)videoInfo.Hz : 0u,
                 AudioChannels = videoInfo.Hz > 0 ? 2u : 0u,
-                AudioBitrate = 192_000u,
+                AudioBitrate = (uint)audioBitrateKbps * 1000u,
                 GopLength = gopLength,
-                Qp = 20u
+                Qp = videoParams.Qp,
+                Flags = videoParams.RateControlFlag | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
             };
 
-            var hr = NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out var created);
-            if (hr >= 0 && created != 0)
-                return new D3D12VideoEncoderSession(created, new EncoderBackend.D3D12H264(adapterName));
+            var hr = NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out created);
+            if (hr < 0 || created == 0)
+            {
+                var detail = NativeEncoderInterop.GetLastErrorMessage();
+                throw new InvalidOperationException(
+                    string.IsNullOrEmpty(detail)
+                        ? $"Failed to initialize D3D12 encoder (0x{hr:X8})"
+                        : $"Failed to initialize D3D12 encoder: {detail}");
+            }
 
-            var detail = NativeEncoderInterop.GetLastErrorMessage();
-            throw new InvalidOperationException(
-                string.IsNullOrEmpty(detail)
-                    ? $"Failed to initialize D3D12 encoder (0x{hr:X8})"
-                    : $"Failed to initialize D3D12 encoder: {detail}");
+            if (useFfmpegAac)
+            {
+                var nativeHandle = created;
+                audioBridge = FfmpegAacAudioBridge.Start(
+                    videoInfo.Hz,
+                    2,
+                    audioBitrateKbps,
+                    (data, size, sampleFrames) =>
+                    {
+                        var writeHr = NativeEncoderInterop.FveWriteAudioAac(nativeHandle, data, size, sampleFrames);
+                        ThrowIfFailed(writeHr, "Write AAC audio");
+                    });
+            }
+
+            var session = new D3D12VideoEncoderSession(created, audioBridge, new EncoderBackend.D3D12H264(adapterName));
+            created = 0;
+            audioBridge = null;
+            return session;
         }
         finally
         {
+            audioBridge?.Dispose();
+            if (created != 0)
+                NativeEncoderInterop.FveDestroyEncoder(created);
             Marshal.FreeHGlobal(pathPtr);
         }
     }
@@ -132,6 +209,12 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         if (samples.Length == 0)
             return;
 
+        if (_audioBridge is not null)
+        {
+            _audioBridge.WriteFloatSamples(samples);
+            return;
+        }
+
         var hr = NativeEncoderInterop.FveWriteAudioFloat(_handle, samples, (uint)samples.Length);
         ThrowIfFailed(hr, "Write audio");
     }
@@ -142,6 +225,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
             return;
 
         _finalized = true;
+        _audioBridge?.Complete();
         var hr = NativeEncoderInterop.FveFinalizeEncoder(_handle);
         ThrowIfFailed(hr, "MP4 finalize");
     }
@@ -152,6 +236,10 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
             return;
 
         _disposed = true;
+        var bridge = _audioBridge;
+        _audioBridge = null;
+        bridge?.Dispose();
+
         var local = _handle;
         _handle = 0;
         if (local == 0)

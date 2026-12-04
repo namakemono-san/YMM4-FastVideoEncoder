@@ -9,6 +9,11 @@ internal static partial class NativeEncoderInterop
 {
     private const string DllName = "YMM4FastVideoEncoder.Native.dll";
 
+    internal const uint FveRcModeVbr = 0u;
+    internal const uint FveRcModeCbr = 1u;
+    internal const uint FveRcModeCqp = 2u;
+    internal const uint FveFlagAudioAacPassthrough = 1u << 8;
+
     static NativeEncoderInterop()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeEncoderInterop).Assembly, ResolveLibrary);
@@ -56,7 +61,7 @@ internal static partial class NativeEncoderInterop
         public uint AudioBitrate;
         public uint GopLength;
         public uint Qp;
-        public uint Reserved;
+        public uint Flags;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -116,6 +121,14 @@ internal static partial class NativeEncoderInterop
         [In] float[] samples,
         uint sampleCount);
 
+    [LibraryImport(DllName, EntryPoint = "fve_write_audio_aac")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveWriteAudioAac(
+        nint handle,
+        [In] byte[] data,
+        uint size,
+        uint sampleFrames);
+
     [LibraryImport(DllName, EntryPoint = "fve_finalize_encoder")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int FveFinalizeEncoder(nint handle);
@@ -173,6 +186,14 @@ internal static partial class NativeEncoderInterop
         nint muxer,
         [In] float[] samples,
         uint sampleCount);
+
+    [LibraryImport(DllName, EntryPoint = "fve_muxer_write_audio_aac")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveMuxerWriteAudioAac(
+        nint muxer,
+        [In] byte[] data,
+        uint size,
+        uint sampleFrames);
 
     [LibraryImport(DllName, EntryPoint = "fve_muxer_finalize")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

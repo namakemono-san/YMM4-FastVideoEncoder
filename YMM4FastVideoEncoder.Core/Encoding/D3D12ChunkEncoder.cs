@@ -28,14 +28,13 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         try
         {
             var fps = Math.Max(1, videoInfo.FPS);
-            var targetBitrate = D3D12VideoEncoderSession.ComputeTargetBitrate(videoInfo.Width, videoInfo.Height, fps);
-            var peakBitrate = targetBitrate + targetBitrate / 2UL;
+            var videoParams = D3D12VideoEncoderSession.ResolveVideoEncodingParameters(videoInfo);
             var gopLength = (uint)Math.Clamp(fps * 2, 30, 120);
 
             var config = new NativeEncoderInterop.FveEncoderConfig
             {
-                TargetBitrate = targetBitrate,
-                PeakBitrate = peakBitrate,
+                TargetBitrate = videoParams.TargetBitrate,
+                PeakBitrate = videoParams.PeakBitrate,
                 D3D11Device = device,
                 OutputPath = 0,
                 Width = (uint)videoInfo.Width,
@@ -46,7 +45,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                 AudioChannels = 0u,
                 AudioBitrate = 0u,
                 GopLength = gopLength,
-                Qp = 20u
+                Qp = videoParams.Qp,
+                Flags = videoParams.RateControlFlag
             };
 
             Span<byte> headerBuf = stackalloc byte[512];
@@ -196,22 +196,31 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 internal sealed class D3D12Mp4Muxer : IDisposable
 {
     private nint _handle;
+    private FfmpegAacAudioBridge? _audioBridge;
     private bool _finalized;
     private bool _disposed;
 
-    private D3D12Mp4Muxer(nint handle) => _handle = handle;
+    private D3D12Mp4Muxer(nint handle, FfmpegAacAudioBridge? audioBridge)
+    {
+        _handle = handle;
+        _audioBridge = audioBridge;
+    }
 
     public static D3D12Mp4Muxer Create(string outputPath, VideoInfo videoInfo, byte[] spsPps, uint profileIdc, uint levelIdc)
     {
         var fps = Math.Max(1, videoInfo.FPS);
-        var targetBitrate = D3D12VideoEncoderSession.ComputeTargetBitrate(videoInfo.Width, videoInfo.Height, fps);
+        var videoParams = D3D12VideoEncoderSession.ResolveVideoEncodingParameters(videoInfo);
+        var audioBitrateKbps = D3D12VideoEncoderSession.ResolveAudioBitrateKbps();
+        var useFfmpegAac = D3D12VideoEncoderSession.NeedsFfmpegAac(videoInfo.Hz, audioBitrateKbps);
         var pathPtr = Marshal.StringToHGlobalUni(outputPath);
+        nint created = 0;
+        FfmpegAacAudioBridge? audioBridge = null;
         try
         {
             var config = new NativeEncoderInterop.FveEncoderConfig
             {
-                TargetBitrate = targetBitrate,
-                PeakBitrate = targetBitrate + targetBitrate / 2UL,
+                TargetBitrate = videoParams.TargetBitrate,
+                PeakBitrate = videoParams.PeakBitrate,
                 D3D11Device = 0,
                 OutputPath = pathPtr,
                 Width = (uint)videoInfo.Width,
@@ -220,9 +229,10 @@ internal sealed class D3D12Mp4Muxer : IDisposable
                 FpsDen = 1u,
                 AudioSampleRate = videoInfo.Hz > 0 ? (uint)videoInfo.Hz : 0u,
                 AudioChannels = videoInfo.Hz > 0 ? 2u : 0u,
-                AudioBitrate = 192_000u,
+                AudioBitrate = (uint)audioBitrateKbps * 1000u,
                 GopLength = (uint)Math.Clamp(fps * 2, 30, 120),
-                Qp = 20u
+                Qp = videoParams.Qp,
+                Flags = videoParams.RateControlFlag | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
             };
 
             var hr = NativeEncoderInterop.FveCreateMp4Muxer(
@@ -231,18 +241,40 @@ internal sealed class D3D12Mp4Muxer : IDisposable
                 (uint)spsPps.Length,
                 profileIdc,
                 levelIdc,
-                out var created);
-            if (hr >= 0 && created != 0)
-                return new D3D12Mp4Muxer(created);
+                out created);
+            if (hr < 0 || created == 0)
+            {
+                var detail = NativeEncoderInterop.GetLastErrorMessage();
+                throw new InvalidOperationException(
+                    string.IsNullOrEmpty(detail)
+                        ? $"Failed to initialize MP4 muxer (0x{hr:X8})"
+                        : $"Failed to initialize MP4 muxer: {detail}");
+            }
 
-            var detail = NativeEncoderInterop.GetLastErrorMessage();
-            throw new InvalidOperationException(
-                string.IsNullOrEmpty(detail)
-                    ? $"Failed to initialize MP4 muxer (0x{hr:X8})"
-                    : $"Failed to initialize MP4 muxer: {detail}");
+            if (useFfmpegAac)
+            {
+                var nativeHandle = created;
+                audioBridge = FfmpegAacAudioBridge.Start(
+                    videoInfo.Hz,
+                    2,
+                    audioBitrateKbps,
+                    (data, size, sampleFrames) =>
+                    {
+                        var writeHr = NativeEncoderInterop.FveMuxerWriteAudioAac(nativeHandle, data, size, sampleFrames);
+                        ThrowIfFailed(writeHr, "MP4 write AAC audio");
+                    });
+            }
+
+            var muxer = new D3D12Mp4Muxer(created, audioBridge);
+            created = 0;
+            audioBridge = null;
+            return muxer;
         }
         finally
         {
+            audioBridge?.Dispose();
+            if (created != 0)
+                NativeEncoderInterop.FveDestroyMp4Muxer(created);
             Marshal.FreeHGlobal(pathPtr);
         }
     }
@@ -265,6 +297,12 @@ internal sealed class D3D12Mp4Muxer : IDisposable
         if (samples.Length == 0)
             return;
 
+        if (_audioBridge is not null)
+        {
+            _audioBridge.WriteFloatSamples(samples);
+            return;
+        }
+
         var hr = NativeEncoderInterop.FveMuxerWriteAudioFloat(_handle, samples, (uint)samples.Length);
         ThrowIfFailed(hr, "MP4 write audio");
     }
@@ -275,6 +313,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
             return;
 
         _finalized = true;
+        _audioBridge?.Complete();
         var hr = NativeEncoderInterop.FveMuxerFinalize(_handle);
         ThrowIfFailed(hr, "MP4 finalize");
     }
@@ -285,6 +324,10 @@ internal sealed class D3D12Mp4Muxer : IDisposable
             return;
 
         _disposed = true;
+        var bridge = _audioBridge;
+        _audioBridge = null;
+        bridge?.Dispose();
+
         var local = _handle;
         _handle = 0;
         if (local == 0)

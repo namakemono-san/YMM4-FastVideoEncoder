@@ -121,21 +121,21 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             if (useChunkDiffCache)
             {
                 var fps = Math.Max(1, videoInfo.FPS);
-                var targetBitrate = D3D12VideoEncoderSession.ComputeTargetBitrate(videoInfo.Width, videoInfo.Height, fps);
-                var peakBitrate = targetBitrate + targetBitrate / 2UL;
+                var videoParams = D3D12VideoEncoderSession.ResolveVideoEncodingParameters(videoInfo);
                 var gopLength = (uint)Math.Clamp(fps * 2, 30, 120);
                 _chunkCacheStore = chunkCacheStore ?? new ChunkCacheStore();
                 _chunkCacheContext = new ChunkCacheStore.Context(
                     scene,
                     videoInfo,
-                    targetBitrate,
-                    peakBitrate,
+                    videoParams.TargetBitrate,
+                    videoParams.PeakBitrate,
                     gopLength,
-                    20u,
+                    videoParams.Qp,
                     _spsPps,
                     firstSession.ProfileIdc,
                     firstSession.LevelIdc,
-                    useItemRenderCache);
+                    useItemRenderCache,
+                    videoParams.RateControlFlag);
                 _cacheSaveChannel = Channel.CreateBounded<(string, List<EncodedVideoPacket>)>(
                     new BoundedChannelOptions(32) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
                 _cacheSaveTask = Task.Run(RunCacheSaveLoop);
