@@ -52,15 +52,12 @@ internal static partial class SentryReporter
 
     private static int _errorEventsSent;
     private static int _summaryEventsSent;
-    private static string? _latestReportLine;
     private static Task? _lastSendTask;
 
     static SentryReporter()
     {
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush(TimeSpan.FromMilliseconds(1500));
     }
-
-    public static string? LatestReportLine => Volatile.Read(ref _latestReportLine);
 
     public static void Flush(TimeSpan timeout)
     {
@@ -80,9 +77,7 @@ internal static partial class SentryReporter
 
     public static void ReportExportSummary(ExportReport report)
     {
-        var line = FormatReportLine(report);
-        Volatile.Write(ref _latestReportLine, line);
-        Log.Default.Write(line);
+        Log.Default.Write(FormatReportLine(report));
 
         if (!CanSendTelemetry() || report.Status == "writer_cancelled" || report.TotalFrames < MinSummaryFrames)
             return;

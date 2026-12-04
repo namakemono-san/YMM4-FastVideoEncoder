@@ -18,7 +18,9 @@ namespace YMM4FastVideoEncoder.Core;
 [PluginDetails(AuthorName = "namakemono-san", ContentId = "")]
 public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
 {
-    public string Name => "YMM4 Fast Video Encoder";
+    private const string LogPrefix = "[YMM4 Fast Video Encoder]";
+
+    public string Name => "高速動画出力 (FVE)";
 
     public IPluginUpdater? Updater { get; } = new GitHubReleasesPluginUpdater<FastVideoEncoderPlugin>("namakemono-san", "YMM4-FastVideoEncoder");
 
@@ -47,7 +49,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             encoderProbe = D3D12VideoEncoderSession.Probe(videoInfo);
             if (!encoderProbe.Supported)
             {
-                Log.Default.Write($"[{Name}] D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
+                Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
                 SentryReporter.ReportProbeFailure(encoderProbe, videoInfo);
                 canUseD3D12 = false;
             }
@@ -56,7 +58,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
         if (!accessorsOk)
         {
-            Log.Default.Write($"[{Name}] Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
+            Log.Default.Write($"{LogPrefix} Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
             SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, encoderProbe.AdapterName);
         }
 
@@ -93,13 +95,13 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                             multiTiming,
                             useCache,
                             useChunkCache);
-                        Log.Default.Write($"[{Name}] Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
-                        Log.Default.Write($"[{Name}] Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
+                        Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
+                        Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
                         return multiWriter;
                     }
                     catch (Exception ex)
                     {
-                        Log.Default.Write($"[{Name}] Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
+                        Log.Default.Write($"{LogPrefix} Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
                         SentryReporter.ReportException("init_multi_d3d12", ex, videoInfo, encoderProbe.AdapterName);
                     }
                 }
@@ -114,14 +116,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
 
         if (!RenderScheduler.HasEvenDimensions(videoInfo))
         {
-            Log.Default.Write($"[{Name}] Resolution {videoInfo.Width}x{videoInfo.Height} is not even, exporting sequentially via {backend.DisplayName}");
+            Log.Default.Write($"{LogPrefix} Resolution {videoInfo.Width}x{videoInfo.Height} is not even, exporting sequentially via {backend.DisplayName}");
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
         var probe = cachedSceneProbe ?? SceneLocator.Probe(videoInfo);
         if (probe.Scene is not { } parallelScene)
         {
-            Log.Default.Write($"[{Name}] Exporting sequentially via {backend.DisplayName}: {probe.Reason}");
+            Log.Default.Write($"{LogPrefix} Exporting sequentially via {backend.DisplayName}: {probe.Reason}");
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
@@ -130,7 +132,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
         if (plan.Workers < 2)
         {
-            Log.Default.Write($"[{Name}] Parallel rendering not applicable, exporting sequentially via {backend.DisplayName} ({rangeEnd - rangeStart} frames)");
+            Log.Default.Write($"{LogPrefix} Parallel rendering not applicable, exporting sequentially via {backend.DisplayName} ({rangeEnd - rangeStart} frames)");
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
 
@@ -138,12 +140,12 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         {
             var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
             var parallelWriter = new ParallelVideoFileWriter(innerWriter, parallelScene, plan, timing, useCache);
-            Log.Default.Write($"[{Name}] Starting parallel render: {parallelScene.Width}x{parallelScene.Height} {parallelScene.FPS}fps frames={rangeStart}..{rangeEnd} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
+            Log.Default.Write($"{LogPrefix} Starting parallel render: {parallelScene.Width}x{parallelScene.Height} {parallelScene.FPS}fps frames={rangeStart}..{rangeEnd} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
             return parallelWriter;
         }
         catch (Exception ex)
         {
-            Log.Default.Write($"[{Name}] Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
+            Log.Default.Write($"{LogPrefix} Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
             SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
             return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
         }
@@ -158,7 +160,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             && (string.IsNullOrEmpty(ext) || string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase));
     }
 
-    private (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(
+    private static (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(
         string path,
         VideoInfo videoInfo,
         IVideoFileWriterPlugin fallback,
@@ -171,12 +173,12 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             {
                 var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
                 var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
-                Log.Default.Write($"[{Name}] Using built-in encoder: {session.Backend.DisplayName}");
+                Log.Default.Write($"{LogPrefix} Using built-in encoder: {session.Backend.DisplayName}");
                 return (writer, session.Backend);
             }
             catch (Exception ex)
             {
-                Log.Default.Write($"[{Name}] Failed to initialize built-in D3D12 encoder, falling back to {fallback.Name}.", ex);
+                Log.Default.Write($"{LogPrefix} Failed to initialize built-in D3D12 encoder, falling back to {fallback.Name}.", ex);
                 SentryReporter.ReportException("init_d3d12", ex, videoInfo, probe.AdapterName);
             }
         }
