@@ -95,6 +95,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         try
         {
             _activeOutputs.Clear();
+            var seenWrapped = 0;
             foreach (var entry in YmmAccessors.EnumerateTimelineResources(timelineSource))
             {
                 if (!IsCacheableItem(entry.Item, entry.Source, entry.ParentEffectCount))
@@ -102,22 +103,37 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
 
                 foreach (var output in entry.Source.Outputs)
                 {
-                    _activeOutputs.Add(output);
+                    if (_wrappers.ContainsKey(output))
+                    {
+                        if (_activeOutputs.Add(output))
+                            seenWrapped++;
+                        continue;
+                    }
+
                     var originalEffect = output.DrawingEffect;
                     if (originalEffect is CachingDrawingEffect)
+                    {
+                        _activeOutputs.Add(output);
                         continue;
+                    }
                     if (originalEffect is not DrawingEffect)
                         continue;
 
                     var wrapper = new CachingDrawingEffect(this, entry.Devices, entry.Item, entry.Source, entry.EffectedItemSource, originalEffect);
                     if (YmmAccessors.TryReplaceSourceOutputDrawingEffect(output, wrapper))
+                    {
                         _wrappers[output] = wrapper;
+                        if (_activeOutputs.Add(output))
+                            seenWrapped++;
+                    }
                     else
+                    {
                         wrapper.Dispose();
+                    }
                 }
             }
 
-            if (_wrappers.Count > _activeOutputs.Count)
+            if (seenWrapped < _wrappers.Count)
                 PruneInactiveWrappers();
         }
         catch (Exception ex)

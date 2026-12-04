@@ -141,31 +141,42 @@ internal static class YmmAccessors
         {
             case SimpleTachieSourceTypeName:
             {
-                if (GetPrivateField(type, inner, "videoSource") is not null)
+                if (!TryGetPrivateField(type, inner, "videoSource", out var videoSource) || videoSource is not null)
+                    return false;
+                if (!TryGetPrivateField(type, inner, "isEmptyOutput", out var isEmptyObj)
+                    || !TryGetPrivateField(type, inner, "filePath", out var filePathObj))
                     return false;
 
                 var hash = new HashCode();
                 hash.Add(1);
-                hash.Add(GetPrivateField(type, inner, "isEmptyOutput") as bool? ?? false);
-                hash.Add(GetPrivateField(type, inner, "filePath") as string);
+                hash.Add(isEmptyObj as bool? ?? false);
+                hash.Add(filePathObj as string);
                 stateHash = hash.ToHashCode();
                 return true;
             }
             case PsdTachieSourceTypeName:
             {
+                if (!TryGetPrivateField(type, inner, "isCleared", out var isClearedObj)
+                    || !TryGetPrivateField(type, inner, "filePath", out var filePathObj))
+                    return false;
+
                 var hash = new HashCode();
                 hash.Add(2);
-                hash.Add(GetPrivateField(type, inner, "isCleared") as bool? ?? false);
-                hash.Add(GetPrivateField(type, inner, "filePath") as string);
-                if (GetPrivateField(type, inner, "activeLayers") is IEnumerable<string> activeLayers)
+                hash.Add(isClearedObj as bool? ?? false);
+                hash.Add(filePathObj as string);
+                if (TryGetPrivateField(type, inner, "activeLayers", out var activeLayersObj) && activeLayersObj is IEnumerable<string> activeLayers)
                 {
                     foreach (var layerName in activeLayers)
                         hash.Add(layerName);
                 }
+                else if (TryGetPrivateField(type, inner, "bitmap", out var bitmapObj))
+                {
+                    var bitmap = bitmapObj as ID2D1Bitmap;
+                    hash.Add(bitmap?.NativePointer ?? nint.Zero);
+                }
                 else
                 {
-                    var bitmap = GetPrivateField(type, inner, "bitmap") as ID2D1Bitmap;
-                    hash.Add(bitmap?.NativePointer ?? nint.Zero);
+                    return false;
                 }
 
                 stateHash = hash.ToHashCode();
@@ -173,24 +184,29 @@ internal static class YmmAccessors
             }
             case AnimationTachieSourceTypeName:
             {
+                if (!TryGetPrivateField(type, inner, "isEmpty", out var isEmptyObj))
+                    return false;
+
                 var hash = new HashCode();
                 hash.Add(3);
-                var isEmpty = GetPrivateField(type, inner, "isEmpty") as bool? ?? false;
+                var isEmpty = isEmptyObj as bool? ?? false;
                 hash.Add(isEmpty);
                 if (!isEmpty)
                 {
                     foreach (var fieldName in AnimationTachieLayerFields)
                     {
-                        var layer = GetPrivateField(type, inner, fieldName);
-                        if (layer is null)
+                        if (!TryGetPrivateField(type, inner, fieldName, out var layer) || layer is null)
                             return false;
 
                         var layerType = layer.GetType();
-                        if (GetPrivateField(layerType, layer, "videoSource") is not null)
+                        if (!TryGetPrivateField(layerType, layer, "videoSource", out var layerVideo) || layerVideo is not null)
+                            return false;
+                        if (!TryGetPrivateField(layerType, layer, "loadedFilePath", out var loadedPath)
+                            || !TryGetPrivateField(layerType, layer, "opacity", out var opacityObj))
                             return false;
 
-                        hash.Add(GetPrivateField(layerType, layer, "loadedFilePath") as string);
-                        hash.Add(GetPrivateField(layerType, layer, "opacity") as double? ?? 1.0);
+                        hash.Add(loadedPath as string);
+                        hash.Add(opacityObj as double? ?? 1.0);
                     }
                 }
 
@@ -202,7 +218,7 @@ internal static class YmmAccessors
         }
     }
 
-    public static bool IsTachieStatic(ISource source, Dictionary<string, bool>? vowelMouthCache = null)
+    public static bool IsTachieStatic(ISource source, ConcurrentDictionary<string, bool>? vowelMouthCache = null)
     {
         if (source.GetType().FullName != TachieSourceTypeName)
             return false;
@@ -215,11 +231,15 @@ internal static class YmmAccessors
         switch (type.FullName)
         {
             case SimpleTachieSourceTypeName:
-                return GetPrivateField(type, inner, "videoSource") is null;
+                return TryGetPrivateField(type, inner, "videoSource", out var simpleVideo) && simpleVideo is null;
             case PsdTachieSourceTypeName:
             {
-                var settings = GetPrivateField(type, inner, "normalizedPsdFileSettings")
-                    ?? GetPrivateField(type, inner, "psdFileSettings");
+                var foundNorm = TryGetPrivateField(type, inner, "normalizedPsdFileSettings", out var normSettings);
+                var foundRaw = TryGetPrivateField(type, inner, "psdFileSettings", out var rawSettings);
+                if (!foundNorm && !foundRaw)
+                    return false;
+
+                var settings = normSettings ?? rawSettings;
                 if (settings is null)
                     return true;
 
@@ -230,23 +250,30 @@ internal static class YmmAccessors
             }
             case AnimationTachieSourceTypeName:
             {
-                if (GetPrivateField(type, inner, "isEmpty") as bool? == true)
+                if (!TryGetPrivateField(type, inner, "isEmpty", out var isEmptyObj))
+                    return false;
+                if (isEmptyObj as bool? == true)
                     return true;
 
-                var eyeParts = GetPrivateField(type, inner, "eyePartsCount") as int? ?? 0;
-                var mouthParts = GetPrivateField(type, inner, "mouthPartsCount") as int? ?? 0;
+                if (!TryGetPrivateField(type, inner, "eyePartsCount", out var eyePartsObj)
+                    || !TryGetPrivateField(type, inner, "mouthPartsCount", out var mouthPartsObj))
+                    return false;
+
+                var eyeParts = eyePartsObj as int? ?? 0;
+                var mouthParts = mouthPartsObj as int? ?? 0;
                 if (eyeParts > 1 || mouthParts > 1)
                     return false;
 
-                if (GetPrivateField(type, inner, "mouthFile") is string mouthFile && HasVowelMouthParts(mouthFile, vowelMouthCache))
+                if (!TryGetPrivateField(type, inner, "mouthFile", out var mouthFileObj))
+                    return false;
+                if (mouthFileObj is string mouthFile && HasVowelMouthParts(mouthFile, vowelMouthCache))
                     return false;
 
                 foreach (var fieldName in AnimationTachieLayerFields)
                 {
-                    var layer = GetPrivateField(type, inner, fieldName);
-                    if (layer is null)
+                    if (!TryGetPrivateField(type, inner, fieldName, out var layer) || layer is null)
                         return false;
-                    if (GetPrivateField(layer.GetType(), layer, "videoSource") is not null)
+                    if (!TryGetPrivateField(layer.GetType(), layer, "videoSource", out var layerVideo) || layerVideo is not null)
                         return false;
                 }
 
@@ -266,12 +293,16 @@ internal static class YmmAccessors
         if (type.FullName != AnimationTachieCharacterParameterTypeName)
             return false;
 
-        var start = GetPublicProperty(type, characterParameter, "EyeBlinkStart") as double?;
-        var interval = GetPublicProperty(type, characterParameter, "EyeBlinkInterval") as double?;
+        if (!TryGetPublicProperty(type, characterParameter, "EyeBlinkStart", out var startObj)
+            || !TryGetPublicProperty(type, characterParameter, "EyeBlinkInterval", out var intervalObj))
+            return true;
+
+        var start = startObj as double?;
+        var interval = intervalObj as double?;
         return start is null or 0.0 || interval is null or 0.0;
     }
 
-    private static bool HasVowelMouthParts(string mouthFile, Dictionary<string, bool>? cache)
+    private static bool HasVowelMouthParts(string mouthFile, ConcurrentDictionary<string, bool>? cache)
     {
         if (string.IsNullOrEmpty(mouthFile))
             return false;
@@ -334,20 +365,38 @@ internal static class YmmAccessors
     }
 
     private static bool IsEmptyCollectionProperty(Type type, object instance, string propertyName)
-        => GetPublicProperty(type, instance, propertyName) is not ICollection collection
-            || collection.Count == 0;
+        => TryGetPublicProperty(type, instance, propertyName, out var value)
+            && (value is not ICollection collection || collection.Count == 0);
 
-    private static object? GetPublicProperty(Type type, object instance, string name)
-        => PublicPropertyCache.GetOrAdd(
+    private static bool TryGetPublicProperty(Type type, object instance, string name, out object? value)
+    {
+        var prop = PublicPropertyCache.GetOrAdd(
             (type, name),
-            static key => key.Item1.GetProperty(key.Item2, BindingFlags.Public | BindingFlags.Instance))
-            ?.GetValue(instance);
+            static key => key.Item1.GetProperty(key.Item2, BindingFlags.Public | BindingFlags.Instance));
+        if (prop is null)
+        {
+            value = null;
+            return false;
+        }
 
-    private static object? GetPrivateField(Type type, object instance, string name)
-        => PrivateFieldCache.GetOrAdd(
+        value = prop.GetValue(instance);
+        return true;
+    }
+
+    private static bool TryGetPrivateField(Type type, object instance, string name, out object? value)
+    {
+        var field = PrivateFieldCache.GetOrAdd(
             (type, name),
-            static key => key.Item1.GetField(key.Item2, BindingFlags.NonPublic | BindingFlags.Instance))
-            ?.GetValue(instance);
+            static key => key.Item1.GetField(key.Item2, BindingFlags.NonPublic | BindingFlags.Instance));
+        if (field is null)
+        {
+            value = null;
+            return false;
+        }
+
+        value = field.GetValue(instance);
+        return true;
+    }
 
     private static object MainViewModelModel(object mainViewModel)
     {

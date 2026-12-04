@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using YMM4FastVideoEncoder.Core.Internals;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Player.Video;
@@ -12,7 +13,7 @@ internal sealed class StaticFrameDetector
     private readonly int _fps;
     private readonly List<IVideoItem> _visibleVideoItems = [];
     private readonly List<IItem> _visibleFaceItems = [];
-    private readonly Dictionary<string, bool> _vowelMouthCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _vowelMouthCache = new(StringComparer.OrdinalIgnoreCase);
 
     public StaticFrameDetector(Scene scene)
     {
