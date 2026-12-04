@@ -14,7 +14,7 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
     private readonly Task _readerTask;
     private readonly Task _stderrTask;
     private readonly Queue<string> _stderrLines = new();
-    private readonly object _stderrLock = new();
+    private readonly Lock _stderrLock = new();
     private byte[] _pcmBytes = [];
     private volatile Exception? _readerException;
     private bool _completed;
@@ -26,7 +26,7 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
         _stdin = process.StandardInput.BaseStream;
         _stdout = process.StandardOutput.BaseStream;
         _stderrTask = Task.Run(ReadStderrAsync);
-        _readerTask = Task.Run(() => ReadAdtsLoopAsync(onAacFrame));
+        _readerTask = Task.Run(() => RunReaderAsync(onAacFrame));
     }
 
     public static bool TryFindFfmpegExe(out string exePath)
@@ -67,10 +67,15 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
             }
         };
 
-        if (!process.Start())
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException("Failed to start bundled ffmpeg.exe for AAC audio encoding.");
+        }
+        catch
         {
             process.Dispose();
-            throw new InvalidOperationException("Failed to start bundled ffmpeg.exe for AAC audio encoding.");
+            throw;
         }
 
         return new FfmpegAacAudioBridge(process, onAacFrame);
@@ -88,22 +93,7 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
         if (_pcmBytes.Length < requiredBytes)
             _pcmBytes = new byte[requiredBytes];
 
-        var dest = _pcmBytes.AsSpan(0, requiredBytes);
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var s = samples[i];
-            short pcm;
-            if (!float.IsFinite(s))
-                pcm = 0;
-            else if (s >= 1.0f)
-                pcm = short.MaxValue;
-            else if (s <= -1.0f)
-                pcm = short.MinValue;
-            else
-                pcm = (short)Math.Clamp((int)MathF.Round(s * 32767.0f), short.MinValue, short.MaxValue);
-
-            BinaryPrimitives.WriteInt16LittleEndian(dest.Slice(i * 2, 2), pcm);
-        }
+        ConvertFloatToPcm16(samples, _pcmBytes.AsSpan(0, requiredBytes));
 
         try
         {
@@ -127,18 +117,25 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
             _stdin.Flush();
             _stdin.Dispose();
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
         }
 
-        _readerTask.GetAwaiter().GetResult();
+        if (!_readerTask.Wait(TimeSpan.FromSeconds(15)))
+        {
+            TryKillProcess();
+            TryDisposeStream(_stdout);
+            WaitBounded(_readerTask, TimeSpan.FromSeconds(2));
+            throw new TimeoutException($"FFmpeg AAC audio reader timed out: {GetStderrSummary()}");
+        }
+
         if (!_process.WaitForExit(10_000))
         {
             TryKillProcess();
-            throw new TimeoutException("FFmpeg AAC audio encoder did not exit in time.");
+            throw new TimeoutException($"FFmpeg AAC audio encoder did not exit in time: {GetStderrSummary()}");
         }
 
-        _stderrTask.GetAwaiter().GetResult();
+        WaitBounded(_stderrTask, TimeSpan.FromSeconds(3));
         ThrowIfReaderFaulted();
 
         if (_process.ExitCode != 0)
@@ -156,82 +153,90 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
             if (!_completed)
             {
                 _completed = true;
-                try
-                {
-                    _stdin.Dispose();
-                }
-                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-                {
-                }
+                TryDisposeStream(_stdin);
                 TryKillProcess();
             }
 
-            try
-            {
-                _readerTask.Wait(TimeSpan.FromSeconds(2));
-            }
-            catch (Exception ex) when (ex is AggregateException or OperationCanceledException or ObjectDisposedException)
-            {
-            }
-
-            try
-            {
-                _stderrTask.Wait(TimeSpan.FromSeconds(1));
-            }
-            catch (Exception ex) when (ex is AggregateException or OperationCanceledException or ObjectDisposedException)
-            {
-            }
+            TryDisposeStream(_stdout);
+            WaitBounded(_readerTask, TimeSpan.FromSeconds(3));
+            WaitBounded(_stderrTask, TimeSpan.FromSeconds(1));
         }
         finally
         {
-            _stdout.Dispose();
             _process.Dispose();
         }
     }
 
-    private async Task ReadAdtsLoopAsync(Action<byte[], uint, uint> onAacFrame)
+    internal static void ConvertFloatToPcm16(ReadOnlySpan<float> samples, Span<byte> dest)
+    {
+        for (var i = 0; i < samples.Length; i++)
+        {
+            var s = samples[i];
+            short pcm;
+            if (!float.IsFinite(s))
+                pcm = 0;
+            else if (s >= 1.0f)
+                pcm = short.MaxValue;
+            else if (s <= -1.0f)
+                pcm = short.MinValue;
+            else
+                pcm = (short)Math.Clamp((int)MathF.Round(s * 32767.0f), short.MinValue, short.MaxValue);
+
+            BinaryPrimitives.WriteInt16LittleEndian(dest.Slice(i * 2, 2), pcm);
+        }
+    }
+
+    internal static async Task ReadAdtsStreamAsync(Stream stream, Action<byte[], uint, uint> onAacFrame)
     {
         var header = new byte[7];
         var crc = new byte[2];
         var payload = new byte[8192];
+        while (true)
+        {
+            var headerRead = await ReadExactAsync(stream, header, 7).ConfigureAwait(false);
+            if (headerRead == 0)
+                break;
+            if (headerRead < 7)
+                throw new InvalidDataException("Truncated ADTS header from FFmpeg AAC encoder.");
+
+            if (header[0] != 0xFF || (header[1] & 0xF0) != 0xF0)
+                throw new InvalidDataException("Invalid ADTS syncword from FFmpeg AAC encoder.");
+
+            var hasCrc = (header[1] & 0x01) == 0;
+            var headerLength = hasCrc ? 9 : 7;
+            var frameLength = ((header[3] & 0x03) << 11) | (header[4] << 3) | ((header[5] & 0xE0) >> 5);
+            var payloadLength = frameLength - headerLength;
+            if (payloadLength <= 0)
+                throw new InvalidDataException($"Invalid ADTS frame length ({frameLength}).");
+
+            if (hasCrc && await ReadExactAsync(stream, crc, 2).ConfigureAwait(false) < 2)
+                throw new InvalidDataException("Truncated ADTS CRC from FFmpeg AAC encoder.");
+
+            if (payload.Length < payloadLength)
+                payload = new byte[payloadLength];
+
+            if (await ReadExactAsync(stream, payload, payloadLength).ConfigureAwait(false) < payloadLength)
+                throw new InvalidDataException("Truncated ADTS payload from FFmpeg AAC encoder.");
+
+            var rawBlocks = (header[6] & 0x03) + 1;
+            var sampleFrames = (uint)(1024 * rawBlocks);
+            onAacFrame(payload, (uint)payloadLength, sampleFrames);
+        }
+    }
+
+    private async Task RunReaderAsync(Action<byte[], uint, uint> onAacFrame)
+    {
         try
         {
-            while (true)
-            {
-                var headerRead = await ReadExactAsync(_stdout, header, 7).ConfigureAwait(false);
-                if (headerRead == 0)
-                    break;
-                if (headerRead < 7)
-                    throw new InvalidDataException("Truncated ADTS header from FFmpeg AAC encoder.");
-
-                if (header[0] != 0xFF || (header[1] & 0xF0) != 0xF0)
-                    throw new InvalidDataException("Invalid ADTS syncword from FFmpeg AAC encoder.");
-
-                var hasCrc = (header[1] & 0x01) == 0;
-                var headerLength = hasCrc ? 9 : 7;
-                var frameLength = ((header[3] & 0x03) << 11) | (header[4] << 3) | ((header[5] & 0xE0) >> 5);
-                var payloadLength = frameLength - headerLength;
-                if (payloadLength <= 0)
-                    throw new InvalidDataException($"Invalid ADTS frame length ({frameLength}).");
-
-                if (hasCrc && await ReadExactAsync(_stdout, crc, 2).ConfigureAwait(false) < 2)
-                    throw new InvalidDataException("Truncated ADTS CRC from FFmpeg AAC encoder.");
-
-                if (payload.Length < payloadLength)
-                    payload = new byte[payloadLength];
-
-                if (await ReadExactAsync(_stdout, payload, payloadLength).ConfigureAwait(false) < payloadLength)
-                    throw new InvalidDataException("Truncated ADTS payload from FFmpeg AAC encoder.");
-
-                var rawBlocks = (header[6] & 0x03) + 1;
-                var sampleFrames = (uint)(1024 * rawBlocks);
-                onAacFrame(payload, (uint)payloadLength, sampleFrames);
-            }
+            await ReadAdtsStreamAsync(_stdout, onAacFrame).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _readerException = ex;
-            TryKillProcess();
+            if (!_disposed)
+            {
+                _readerException = ex;
+                TryKillProcess();
+            }
         }
     }
 
@@ -241,7 +246,7 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
         {
             while (await _process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                lock (_stderrLock)
+                using (_stderrLock.EnterScope())
                 {
                     _stderrLines.Enqueue(line);
                     while (_stderrLines.Count > 20)
@@ -275,9 +280,31 @@ internal sealed class FfmpegAacAudioBridge : IDisposable
 
     private string GetStderrSummary()
     {
-        lock (_stderrLock)
+        using (_stderrLock.EnterScope())
         {
             return _stderrLines.Count == 0 ? "no stderr output" : string.Join(" | ", _stderrLines);
+        }
+    }
+
+    private static void TryDisposeStream(Stream stream)
+    {
+        try
+        {
+            stream.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private static void WaitBounded(Task task, TimeSpan timeout)
+    {
+        try
+        {
+            task.Wait(timeout);
+        }
+        catch (Exception ex) when (ex is AggregateException or OperationCanceledException or ObjectDisposedException)
+        {
         }
     }
 

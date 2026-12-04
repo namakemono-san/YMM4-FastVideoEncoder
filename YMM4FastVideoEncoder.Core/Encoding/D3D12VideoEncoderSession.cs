@@ -22,6 +22,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         uint Qp,
         uint RateControlFlag);
 
+    private readonly Lock _nativeAudioLock = new();
     private nint _handle;
     private FfmpegAacAudioBridge? _audioBridge;
     private bool _finalized;
@@ -29,10 +30,9 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 
     public EncoderBackend Backend { get; }
 
-    private D3D12VideoEncoderSession(nint handle, FfmpegAacAudioBridge? audioBridge, EncoderBackend.D3D12H264 backend)
+    private D3D12VideoEncoderSession(nint handle, EncoderBackend.D3D12H264 backend)
     {
         _handle = handle;
-        _audioBridge = audioBridge;
         Backend = backend;
     }
 
@@ -83,6 +83,9 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         _ => 192
     };
 
+    public static bool IsSupportedAacSampleRate(int sampleRate) => sampleRate is
+        0 or 8000 or 11025 or 12000 or 16000 or 22050 or 24000 or 32000 or 44100 or 48000 or 64000 or 88200 or 96000;
+
     public static bool NeedsFfmpegAac(int sampleRate, int audioBitrateKbps)
         => sampleRate > 0
             && (sampleRate is not (44100 or 48000)
@@ -123,7 +126,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         var gopLength = (uint)Math.Clamp(fps * 2, 30, 120);
         var pathPtr = Marshal.StringToHGlobalUni(outputPath);
         nint created = 0;
-        FfmpegAacAudioBridge? audioBridge = null;
+        D3D12VideoEncoderSession? session = null;
         try
         {
             var config = new NativeEncoderInterop.FveEncoderConfig
@@ -154,28 +157,19 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                         : $"Failed to initialize D3D12 encoder: {detail}");
             }
 
-            if (useFfmpegAac)
-            {
-                var nativeHandle = created;
-                audioBridge = FfmpegAacAudioBridge.Start(
-                    videoInfo.Hz,
-                    2,
-                    audioBitrateKbps,
-                    (data, size, sampleFrames) =>
-                    {
-                        var writeHr = NativeEncoderInterop.FveWriteAudioAac(nativeHandle, data, size, sampleFrames);
-                        ThrowIfFailed(writeHr, "Write AAC audio");
-                    });
-            }
-
-            var session = new D3D12VideoEncoderSession(created, audioBridge, new EncoderBackend.D3D12H264(adapterName));
+            session = new D3D12VideoEncoderSession(created, new EncoderBackend.D3D12H264(adapterName));
             created = 0;
-            audioBridge = null;
-            return session;
+
+            if (useFfmpegAac)
+                session._audioBridge = FfmpegAacAudioBridge.Start(videoInfo.Hz, 2, audioBitrateKbps, session.WriteAacFrame);
+
+            var result = session;
+            session = null;
+            return result;
         }
         finally
         {
-            audioBridge?.Dispose();
+            session?.Dispose();
             if (created != 0)
                 NativeEncoderInterop.FveDestroyEncoder(created);
             Marshal.FreeHGlobal(pathPtr);
@@ -219,39 +213,62 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         ThrowIfFailed(hr, "Write audio");
     }
 
+    private void WriteAacFrame(byte[] data, uint size, uint sampleFrames)
+    {
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed || _finalized || _handle == 0)
+                return;
+
+            var writeHr = NativeEncoderInterop.FveWriteAudioAac(_handle, data, size, sampleFrames);
+            ThrowIfFailed(writeHr, "Write AAC audio");
+        }
+    }
+
     public void FinalizeOutput()
     {
         if (_disposed || _finalized || _handle == 0)
             return;
 
-        _finalized = true;
         _audioBridge?.Complete();
-        var hr = NativeEncoderInterop.FveFinalizeEncoder(_handle);
-        ThrowIfFailed(hr, "MP4 finalize");
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed || _finalized || _handle == 0)
+                return;
+
+            _finalized = true;
+            var hr = NativeEncoderInterop.FveFinalizeEncoder(_handle);
+            ThrowIfFailed(hr, "MP4 finalize");
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        nint local;
+        bool shouldFinalize;
+        FfmpegAacAudioBridge? bridge;
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
-        var bridge = _audioBridge;
-        _audioBridge = null;
+            _disposed = true;
+            bridge = _audioBridge;
+            _audioBridge = null;
+            local = _handle;
+            _handle = 0;
+            shouldFinalize = !_finalized;
+            _finalized = true;
+        }
+
         bridge?.Dispose();
-
-        var local = _handle;
-        _handle = 0;
         if (local == 0)
             return;
 
         try
         {
-            if (_finalized)
-                return;
-
-            _finalized = true;
-            _ = NativeEncoderInterop.FveFinalizeEncoder(local);
+            if (shouldFinalize)
+                _ = NativeEncoderInterop.FveFinalizeEncoder(local);
         }
         finally
         {

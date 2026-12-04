@@ -195,16 +195,13 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 
 internal sealed class D3D12Mp4Muxer : IDisposable
 {
+    private readonly Lock _nativeAudioLock = new();
     private nint _handle;
     private FfmpegAacAudioBridge? _audioBridge;
     private bool _finalized;
     private bool _disposed;
 
-    private D3D12Mp4Muxer(nint handle, FfmpegAacAudioBridge? audioBridge)
-    {
-        _handle = handle;
-        _audioBridge = audioBridge;
-    }
+    private D3D12Mp4Muxer(nint handle) => _handle = handle;
 
     public static D3D12Mp4Muxer Create(string outputPath, VideoInfo videoInfo, byte[] spsPps, uint profileIdc, uint levelIdc)
     {
@@ -214,7 +211,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
         var useFfmpegAac = D3D12VideoEncoderSession.NeedsFfmpegAac(videoInfo.Hz, audioBitrateKbps);
         var pathPtr = Marshal.StringToHGlobalUni(outputPath);
         nint created = 0;
-        FfmpegAacAudioBridge? audioBridge = null;
+        D3D12Mp4Muxer? muxer = null;
         try
         {
             var config = new NativeEncoderInterop.FveEncoderConfig
@@ -251,28 +248,19 @@ internal sealed class D3D12Mp4Muxer : IDisposable
                         : $"Failed to initialize MP4 muxer: {detail}");
             }
 
-            if (useFfmpegAac)
-            {
-                var nativeHandle = created;
-                audioBridge = FfmpegAacAudioBridge.Start(
-                    videoInfo.Hz,
-                    2,
-                    audioBitrateKbps,
-                    (data, size, sampleFrames) =>
-                    {
-                        var writeHr = NativeEncoderInterop.FveMuxerWriteAudioAac(nativeHandle, data, size, sampleFrames);
-                        ThrowIfFailed(writeHr, "MP4 write AAC audio");
-                    });
-            }
-
-            var muxer = new D3D12Mp4Muxer(created, audioBridge);
+            muxer = new D3D12Mp4Muxer(created);
             created = 0;
-            audioBridge = null;
-            return muxer;
+
+            if (useFfmpegAac)
+                muxer._audioBridge = FfmpegAacAudioBridge.Start(videoInfo.Hz, 2, audioBitrateKbps, muxer.WriteAacFrame);
+
+            var result = muxer;
+            muxer = null;
+            return result;
         }
         finally
         {
-            audioBridge?.Dispose();
+            muxer?.Dispose();
             if (created != 0)
                 NativeEncoderInterop.FveDestroyMp4Muxer(created);
             Marshal.FreeHGlobal(pathPtr);
@@ -307,39 +295,62 @@ internal sealed class D3D12Mp4Muxer : IDisposable
         ThrowIfFailed(hr, "MP4 write audio");
     }
 
+    private void WriteAacFrame(byte[] data, uint size, uint sampleFrames)
+    {
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed || _finalized || _handle == 0)
+                return;
+
+            var writeHr = NativeEncoderInterop.FveMuxerWriteAudioAac(_handle, data, size, sampleFrames);
+            ThrowIfFailed(writeHr, "MP4 write AAC audio");
+        }
+    }
+
     public void FinalizeOutput()
     {
         if (_disposed || _finalized || _handle == 0)
             return;
 
-        _finalized = true;
         _audioBridge?.Complete();
-        var hr = NativeEncoderInterop.FveMuxerFinalize(_handle);
-        ThrowIfFailed(hr, "MP4 finalize");
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed || _finalized || _handle == 0)
+                return;
+
+            _finalized = true;
+            var hr = NativeEncoderInterop.FveMuxerFinalize(_handle);
+            ThrowIfFailed(hr, "MP4 finalize");
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        nint local;
+        bool shouldFinalize;
+        FfmpegAacAudioBridge? bridge;
+        using (_nativeAudioLock.EnterScope())
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
-        var bridge = _audioBridge;
-        _audioBridge = null;
+            _disposed = true;
+            bridge = _audioBridge;
+            _audioBridge = null;
+            local = _handle;
+            _handle = 0;
+            shouldFinalize = !_finalized;
+            _finalized = true;
+        }
+
         bridge?.Dispose();
-
-        var local = _handle;
-        _handle = 0;
         if (local == 0)
             return;
 
         try
         {
-            if (_finalized)
-                return;
-
-            _finalized = true;
-            _ = NativeEncoderInterop.FveMuxerFinalize(local);
+            if (shouldFinalize)
+                _ = NativeEncoderInterop.FveMuxerFinalize(local);
         }
         finally
         {
