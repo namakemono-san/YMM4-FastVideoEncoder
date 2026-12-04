@@ -44,120 +44,152 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         var fallback = FallbackWriters.Selected;
         var canUseD3D12 = CanUseBuiltInD3D12(path, videoInfo);
         D3D12VideoEncoderSession.ProbeSummary encoderProbe = default;
-        if (canUseD3D12)
-        {
-            encoderProbe = D3D12VideoEncoderSession.Probe(videoInfo);
-            if (!encoderProbe.Supported)
-            {
-                Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
-                SentryReporter.ReportProbeFailure(encoderProbe, videoInfo);
-                canUseD3D12 = false;
-            }
-        }
-
-        var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
-        if (!accessorsOk)
-        {
-            Log.Default.Write($"{LogPrefix} Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
-            SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, encoderProbe.AdapterName);
-        }
-
-        SceneLocator.Result? cachedSceneProbe = null;
-        if (canUseD3D12 && accessorsOk && videoInfo.Hz > 0)
-        {
-            cachedSceneProbe = SceneLocator.Probe(videoInfo);
-            if (cachedSceneProbe.Value.Scene is { } scene)
-            {
-                var (start, end) = ResolveEncodeRange(scene);
-                var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
-                var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
-                var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
-                var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
-                var canUseSingleSessionChunkCache = useChunkCache
-                    && multiChunks.Count >= 1
-                    && end - start >= 30
-                    && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks, useCache);
-                if (sessionCount >= 2 || canUseSingleSessionChunkCache)
-                {
-                    var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
-                    var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName);
-                    try
-                    {
-                        var multiWriter = new ParallelD3D12VideoFileWriter(
-                            path,
-                            videoInfo,
-                            scene,
-                            start,
-                            end,
-                            sessionCount,
-                            multiChunks,
-                            basePlan.VideoBoundaries,
-                            multiTiming,
-                            useCache,
-                            useChunkCache);
-                        Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
-                        Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
-                        return multiWriter;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Default.Write($"{LogPrefix} Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
-                        SentryReporter.ReportException("init_multi_d3d12", ex, videoInfo, encoderProbe.AdapterName);
-                    }
-                }
-            }
-        }
-
-        var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
-        var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
-
-        if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
-            return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
-
-        if (!RenderScheduler.HasEvenDimensions(videoInfo))
-        {
-            Log.Default.Write($"{LogPrefix} Resolution {videoInfo.Width}x{videoInfo.Height} is not even, exporting sequentially via {backend.DisplayName}");
-            return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
-        }
-
-        var probe = cachedSceneProbe ?? SceneLocator.Probe(videoInfo);
-        if (probe.Scene is not { } parallelScene)
-        {
-            Log.Default.Write($"{LogPrefix} Exporting sequentially via {backend.DisplayName}: {probe.Reason}");
-            return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
-        }
-
-        var (rangeStart, rangeEnd) = ResolveEncodeRange(parallelScene);
-        var supportsBitmapWriter = innerWriter is IVideoFileWriter2;
-        var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
-        if (plan.Workers < 2)
-        {
-            Log.Default.Write($"{LogPrefix} Parallel rendering not applicable, exporting sequentially via {backend.DisplayName} ({rangeEnd - rangeStart} frames)");
-            return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
-        }
-
+        GraphicsDevices? probeDevices = null;
+        var d3d11DevicePtr = nint.Zero;
         try
         {
-            var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
-            var parallelWriter = new ParallelVideoFileWriter(innerWriter, parallelScene, plan, timing, useCache);
-            Log.Default.Write($"{LogPrefix} Starting parallel render: {parallelScene.Width}x{parallelScene.Height} {parallelScene.FPS}fps frames={rangeStart}..{rangeEnd} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
-            return parallelWriter;
+            if (canUseD3D12)
+            {
+                try
+                {
+                    probeDevices = new GraphicsDevices();
+                    d3d11DevicePtr = probeDevices.D3D.Device.NativePointer;
+                }
+                catch (Exception ex)
+                {
+                    Log.Default.Write($"{LogPrefix} Failed to create D3D11 device for adapter matching: {ex.Message}");
+                }
+
+                encoderProbe = D3D12VideoEncoderSession.Probe(videoInfo, d3d11DevicePtr);
+                if (!encoderProbe.Supported)
+                {
+                    Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable, falling back to {fallback.Name}: {encoderProbe.Reason}");
+                    SentryReporter.ReportProbeFailure(encoderProbe, videoInfo);
+                    canUseD3D12 = false;
+                }
+            }
+
+            var accessorsOk = YmmAccessors.TryVerifyAccessors(out var accessorReason);
+            if (!accessorsOk)
+            {
+                Log.Default.Write($"{LogPrefix} Non-public YMM4 accessor check failed, parallel rendering disabled: {accessorReason}");
+                SentryReporter.ReportWarning("accessor", accessorReason, videoInfo, encoderProbe.AdapterName);
+            }
+
+            SceneLocator.Result? cachedSceneProbe = null;
+            if (canUseD3D12 && accessorsOk && videoInfo.Hz > 0)
+            {
+                try
+                {
+                    cachedSceneProbe = SceneLocator.Probe(videoInfo);
+                    if (cachedSceneProbe.Value.Scene is { } scene)
+                    {
+                        var (start, end) = ResolveEncodeRange(scene);
+                        var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
+                        var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
+                        var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
+                        var (sessionCount, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
+                        var canUseSingleSessionChunkCache = useChunkCache
+                            && multiChunks.Count >= 1
+                            && end - start >= 30
+                            && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks, useCache);
+                        if (sessionCount >= 2 || canUseSingleSessionChunkCache)
+                        {
+                            var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
+                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName);
+                            var multiWriter = new ParallelD3D12VideoFileWriter(
+                                path,
+                                videoInfo,
+                                scene,
+                                start,
+                                end,
+                                sessionCount,
+                                multiChunks,
+                                basePlan.VideoBoundaries,
+                                multiTiming,
+                                useCache,
+                                useChunkCache,
+                                d3d11Device: d3d11DevicePtr);
+                            Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount})");
+                            Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
+                            return multiWriter;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Default.Write($"{LogPrefix} Failed to initialize D3D12 multi-session encoder, falling back to single session.", ex);
+                    SentryReporter.ReportException("init_multi_d3d12", ex, videoInfo, encoderProbe.AdapterName);
+                }
+            }
+
+            var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe, d3d11DevicePtr);
+            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
+
+            if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
+                return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+
+            if (!RenderScheduler.HasEvenDimensions(videoInfo))
+            {
+                Log.Default.Write($"{LogPrefix} Resolution {videoInfo.Width}x{videoInfo.Height} is not even, exporting sequentially via {backend.DisplayName}");
+                return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+            }
+
+            try
+            {
+                var probe = cachedSceneProbe ?? SceneLocator.Probe(videoInfo);
+                if (probe.Scene is not { } parallelScene)
+                {
+                    Log.Default.Write($"{LogPrefix} Exporting sequentially via {backend.DisplayName}: {probe.Reason}");
+                    return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+                }
+
+                var (rangeStart, rangeEnd) = ResolveEncodeRange(parallelScene);
+                var supportsBitmapWriter = innerWriter is IVideoFileWriter2;
+                var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
+                if (plan.Workers < 2)
+                {
+                    Log.Default.Write($"{LogPrefix} Parallel rendering not applicable, exporting sequentially via {backend.DisplayName} ({rangeEnd - rangeStart} frames)");
+                    return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+                }
+
+                var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
+                var parallelWriter = new ParallelVideoFileWriter(innerWriter, parallelScene, plan, timing, useCache);
+                Log.Default.Write($"{LogPrefix} Starting parallel render: {parallelScene.Width}x{parallelScene.Height} {parallelScene.FPS}fps frames={rangeStart}..{rangeEnd} workers={plan.Workers} window={plan.WindowSize} chunks={plan.Chunks.Count} path={(parallelWriter.IsGpuDirect ? "gpu" : "cpu")} cache={(useCache ? "on" : "off")} encoder={backend.DisplayName}");
+                return parallelWriter;
+            }
+            catch (Exception ex)
+            {
+                Log.Default.Write($"{LogPrefix} Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
+                SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
+                return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            Log.Default.Write($"{LogPrefix} Failed to initialize parallel renderer, exporting sequentially via {backend.DisplayName}.", ex);
-            SentryReporter.ReportException("init_parallel", ex, videoInfo, encoderProbe.AdapterName);
-            return MeasuredVideoFileWriter.Wrap(innerWriter, timing);
+            probeDevices?.Dispose();
         }
     }
 
-    private static bool CanUseBuiltInD3D12(string path, VideoInfo videoInfo)
+    internal static bool CanUseBuiltInD3D12(string path, VideoInfo videoInfo)
     {
         var ext = Path.GetExtension(path);
-        return FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
-            && RenderScheduler.HasEvenDimensions(videoInfo)
-            && videoInfo.Hz is 0 or 44100 or 48000
-            && (string.IsNullOrEmpty(ext) || string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase));
+        if (!FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
+            || !RenderScheduler.HasEvenDimensions(videoInfo)
+            || !D3D12VideoEncoderSession.IsSupportedAacSampleRate(videoInfo.Hz)
+            || (!string.IsNullOrEmpty(ext) && !string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var audioBitrateKbps = D3D12VideoEncoderSession.ResolveAudioBitrateKbps();
+        if (D3D12VideoEncoderSession.NeedsFfmpegAac(videoInfo.Hz, audioBitrateKbps)
+            && !FfmpegAacAudioBridge.TryFindFfmpegExe(out _))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private static (IVideoFileWriter Writer, EncoderBackend Backend) CreateEncoderWriter(
@@ -165,13 +197,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         VideoInfo videoInfo,
         IVideoFileWriterPlugin fallback,
         bool canUseD3D12,
-        D3D12VideoEncoderSession.ProbeSummary probe)
+        D3D12VideoEncoderSession.ProbeSummary probe,
+        nint d3d11DevicePtr)
     {
         if (canUseD3D12 && probe.Supported)
         {
             try
             {
-                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName);
+                var session = D3D12VideoEncoderSession.Create(path, videoInfo, probe.AdapterName, d3d11DevicePtr);
                 var writer = new NativeEncoderVideoFileWriter(session, videoInfo);
                 Log.Default.Write($"{LogPrefix} Using built-in encoder: {session.Backend.DisplayName}");
                 return (writer, session.Backend);
