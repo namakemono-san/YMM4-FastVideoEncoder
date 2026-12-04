@@ -105,6 +105,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task[] _workerTasks;
     private int _nextChunkIndex = -1;
+    private int _activeWorkers;
     private int _nextOutputFrame;
     private Exception? _workerError;
     private bool _fallbackSequential;
@@ -218,6 +219,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 }
             }
 
+            _activeWorkers = plan.Workers;
             _workerTasks = new Task[plan.Workers];
             for (var i = 0; i < plan.Workers; i++)
                 _workerTasks[i] = Task.Factory.StartNew(RunWorker, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -256,6 +258,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
         _disposed = true;
         var status = "dispose_error";
+        var cancelled = _nextOutputFrame < _plan.End;
+        var writtenFrames = Math.Max(0, _nextOutputFrame - _plan.Start);
         try
         {
             StopWorkers();
@@ -271,7 +275,11 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             try
             {
                 _innerWriter.Dispose();
-                status = _fallbackSequential ? "writer_disposed_fallback" : "writer_disposed";
+                status = cancelled
+                    ? "writer_cancelled"
+                    : _fallbackSequential
+                        ? "writer_disposed_fallback"
+                        : "writer_disposed";
             }
             finally
             {
@@ -287,7 +295,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={hits} bakes={bakes} skipped={skipped}");
             _timing.WriteLog(
                 status,
-                _plan.End - _plan.Start,
+                writtenFrames,
                 _useItemRenderCache,
                 false,
                 hits,
@@ -310,7 +318,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         var isDuplicate = false;
         lock (_sync)
         {
-            while (_slotFrames[slot] != frame && _workerError is null && !_cancellation.IsCancellationRequested)
+            while (_slotFrames[slot] != frame && _workerError is null && _activeWorkers > 0 && !_cancellation.IsCancellationRequested)
                 Monitor.Wait(_sync);
 
             if (_slotFrames[slot] != frame)
@@ -320,6 +328,10 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                 {
                     Log.Default.Write($"[YMM4 Fast Video Encoder] Parallel rendering failed, falling back to sequential rendering from frame {frame}.", _workerError);
                     SentryReporter.ReportException("parallel_worker", _workerError, _scene.Timeline.VideoInfo, _timing.GpuName);
+                }
+                else if (_activeWorkers <= 0)
+                {
+                    Log.Default.Write($"[YMM4 Fast Video Encoder] All parallel render workers exited before frame {frame}, falling back to sequential rendering.");
                 }
             }
             else
@@ -654,6 +666,12 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
         }
         finally
         {
+            lock (_sync)
+            {
+                _activeWorkers--;
+                Monitor.PulseAll(_sync);
+            }
+
             if (workerMutexes is not null)
             {
                 foreach (var mutex in workerMutexes)

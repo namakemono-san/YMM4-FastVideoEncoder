@@ -46,8 +46,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     private readonly Task _muxTask;
     private int _nextBatchIndex = -1;
     private int _nextOutputFrame;
+    private int _activeWorkers;
     private int _audioFramesReceived;
-    private uint _muxedIdrCount;
     private long _pendingPacketBytes;
     private bool _audioCompleted;
     private bool _aborted;
@@ -83,7 +83,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         ExportTiming timing,
         bool useItemRenderCache,
         bool useChunkDiffCache = false,
-        ChunkCacheStore? chunkCacheStore = null)
+        ChunkCacheStore? chunkCacheStore = null,
+        nint d3d11Device = 0)
     {
         _scene = scene;
         _videoInfo = videoInfo;
@@ -107,7 +108,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             Parallel.For(0, sessionCount, i =>
             {
                 var workerIdx = i;
-                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet));
+                _sessions[workerIdx] = D3D12PacketEncoderSession.Create(videoInfo, packet => OnSessionPacket(workerIdx, packet), d3d11Device);
             });
 
             var firstSession = _sessions[0]!;
@@ -144,6 +145,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, _spsPps, firstSession.ProfileIdc, firstSession.LevelIdc);
             _muxer = createdMuxer;
 
+            _activeWorkers = sessionCount;
             _workerTasks = new Task[sessionCount];
             for (var i = 0; i < sessionCount; i++)
             {
@@ -205,9 +207,12 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         var status = "dispose_error";
         try
         {
-            var cancelled = Volatile.Read(ref _audioFramesReceived) < _totalFrames;
+            bool cancelled;
+            bool muxFailed;
             lock (_sync)
             {
+                muxFailed = _muxError is not null;
+                cancelled = muxFailed || Volatile.Read(ref _audioFramesReceived) < _totalFrames;
                 _audioCompleted = true;
                 if (cancelled)
                 {
@@ -254,7 +259,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             {
                 if (cancelled)
                 {
-                    status = "writer_cancelled";
+                    status = muxFailed ? "writer_mux_error" : "writer_cancelled";
                 }
                 else
                 {
@@ -286,7 +291,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 Log.Default.Write($"[YMM4 Fast Video Encoder] Cache/skip stats: hits={hits} bakes={bakes} skipped={skipped} chunk_hits={chunkHits} chunk_misses={chunkMisses}");
             _timing.WriteLog(
                 status,
-                _totalFrames,
+                status is "writer_disposed" or "writer_disposed_fallback" ? _totalFrames : Volatile.Read(ref _nextOutputFrame),
                 _useItemRenderCache,
                 _chunkCacheStore is not null,
                 hits,
@@ -355,7 +360,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                             break;
                         }
 
-                        if (_nextOutputFrame < _totalFrames && (_fallbackSequential || _workerError is not null))
+                        if (_nextOutputFrame < _totalFrames && (_fallbackSequential || _workerError is not null || _activeWorkers <= 0))
                         {
                             if (!_fallbackSequential)
                             {
@@ -366,6 +371,11 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                                 {
                                     Log.Default.Write($"[YMM4 Fast Video Encoder] Multi-session encoding failed, falling back to sequential encoding from frame {_startFrame + _nextOutputFrame}.", _workerError);
                                     SentryReporter.ReportException("d3d12_worker", _workerError, _videoInfo, _timing.GpuName);
+                                }
+                                else
+                                {
+                                    Log.Default.Write($"[YMM4 Fast Video Encoder] All encoder workers exited before frame {_startFrame + _nextOutputFrame}, falling back to sequential encoding.");
+                                    SentryReporter.ReportWarning("d3d12_worker", $"missing frame {_nextOutputFrame}", _videoInfo, _timing.GpuName);
                                 }
                             }
 
@@ -393,8 +403,6 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 {
                     var muxStart = Stopwatch.GetTimestamp();
                     _muxer.WriteVideoPacket(videoPacket);
-                    if (videoPacket.IsIdr)
-                        _muxedIdrCount++;
                     _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
                 }
 
@@ -439,7 +447,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             }, _fallbackDevices.D3D.Device.NativePointer);
             if (!_fallbackEncoder.SpsPps.AsSpan().SequenceEqual(_spsPps))
                 throw new InvalidOperationException("H.264 SPS/PPS mismatch on sequential fallback encoder.");
-            _fallbackEncoder.BeginChunk((ulong)frameOffset, _muxedIdrCount & 1u);
+            _fallbackEncoder.BeginChunk((ulong)frameOffset, (uint)(_startFrame + frameOffset) & 0xFFFFu);
         }
 
         var absoluteFrame = _startFrame + frameOffset;
@@ -505,7 +513,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                     var (from, to) = _chunks[chunkIndex];
                     var relativeStart = from - _startFrame;
                     var expectedCount = to - from;
-                    var idrPicId = (uint)(chunkIndex & 1);
+                    var idrPicId = (uint)from & 0xFFFFu;
 
                     lock (_sync)
                     {
@@ -623,6 +631,12 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         }
         finally
         {
+            lock (_sync)
+            {
+                _activeWorkers--;
+                Monitor.PulseAll(_sync);
+            }
+
             targetTexture?.Dispose();
             targetSurface?.Dispose();
             target?.Dispose();
