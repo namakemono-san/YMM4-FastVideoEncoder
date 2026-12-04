@@ -41,7 +41,11 @@ internal static partial class SentryReporter
         string? ParallelSkipReason = null,
         int PluginLaneChunks = 0,
         int TotalChunks = 0,
-        IReadOnlyList<string>? LanePlugins = null);
+        IReadOnlyList<string>? LanePlugins = null,
+        double? MuxAudioMs = null,
+        double? MuxVideoMs = null,
+        double? MuxFinalizeMs = null,
+        string OutputDrive = "unknown");
 
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
@@ -97,6 +101,7 @@ internal static partial class SentryReporter
         tags["cache_on"] = report.UseItemRenderCache ? "true" : "false";
         tags["diff_cache_on"] = report.UseChunkDiffCache ? "true" : "false";
         tags["parallel_skip"] = report.ParallelSkipReason ?? "none";
+        tags["output_drive"] = report.OutputDrive;
 
         var measurements = new Dictionary<string, Dictionary<string, object>>
         {
@@ -117,6 +122,12 @@ internal static partial class SentryReporter
             measurements["encode_wait_ms"] = CreateMeasurement(encodeWaitMs, "millisecond");
         if (report.MuxMs is { } muxMs)
             measurements["mux_ms"] = CreateMeasurement(muxMs, "millisecond");
+        if (report.MuxAudioMs is { } muxAudioMs)
+            measurements["mux_audio_ms"] = CreateMeasurement(muxAudioMs, "millisecond");
+        if (report.MuxVideoMs is { } muxVideoMs)
+            measurements["mux_video_ms"] = CreateMeasurement(muxVideoMs, "millisecond");
+        if (report.MuxFinalizeMs is { } muxFinalizeMs)
+            measurements["mux_finalize_ms"] = CreateMeasurement(muxFinalizeMs, "millisecond");
 
         var exportContext = new Dictionary<string, object?>
         {
@@ -131,6 +142,10 @@ internal static partial class SentryReporter
             ["transfer_ms"] = report.TransferMs,
             ["encode_wait_ms"] = report.EncodeWaitMs,
             ["mux_ms"] = report.MuxMs,
+            ["mux_audio_ms"] = report.MuxAudioMs,
+            ["mux_video_ms"] = report.MuxVideoMs,
+            ["mux_finalize_ms"] = report.MuxFinalizeMs,
+            ["output_drive"] = report.OutputDrive,
             ["total_ms"] = Math.Round(report.TotalMs, 3),
             ["effective_fps"] = Math.Round(effectiveFps, 2),
             ["cache_hits"] = report.CacheHits,
@@ -202,7 +217,7 @@ internal static partial class SentryReporter
         var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
         var gpu = string.IsNullOrWhiteSpace(report.GpuName) ? "unknown" : RedactSensitiveText(report.GpuName).Replace('"', '\'');
         return FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1} parallel_skip={report.ParallelSkipReason ?? "none"} lane_chunks={report.PluginLaneChunks}/{report.TotalChunks}");
+            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1} parallel_skip={report.ParallelSkipReason ?? "none"} lane_chunks={report.PluginLaneChunks}/{report.TotalChunks} drive={report.OutputDrive}");
     }
 
     internal static bool TryParseDsn(string? rawDsn, out ParsedDsn parsed)

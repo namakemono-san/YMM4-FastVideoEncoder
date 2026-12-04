@@ -96,7 +96,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                         if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                         {
                             var multiBackend = new EncoderBackend.D3D12H264(encoderProbe.AdapterName);
-                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName);
+                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, encoderProbe.AdapterName, path);
                             var multiWriter = new ParallelD3D12VideoFileWriter(
                                 path,
                                 videoInfo,
@@ -123,7 +123,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             }
 
             var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, canUseD3D12, encoderProbe);
-            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName);
+            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, encoderProbe.AdapterName, path);
 
             if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
             {
@@ -226,7 +226,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         }
 
         var fallbackBackend = new EncoderBackend.FallbackPlugin(fallback);
-        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo, probe.AdapterName);
+        var fallbackTiming = new ExportTiming(fallbackBackend.TimingWriterId, videoInfo, probe.AdapterName, path);
         try
         {
             return (fallback.CreateVideoFileWriter(path, videoInfo), fallbackBackend);

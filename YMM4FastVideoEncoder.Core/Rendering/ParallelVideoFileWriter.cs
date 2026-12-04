@@ -291,7 +291,7 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
             }
             finally
             {
-                _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                _timing.AddMux(ExportTiming.Stage.MuxFinalize, Stopwatch.GetElapsedTime(muxStart));
             }
         }
         finally

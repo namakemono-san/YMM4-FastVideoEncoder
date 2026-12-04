@@ -6,14 +6,17 @@ using YukkuriMovieMaker.Project;
 
 namespace YMM4FastVideoEncoder.Core;
 
-internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gpuName = "")
+internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gpuName = "", string outputPath = "")
 {
     public enum Stage
     {
         Render,
         Transfer,
         EncodeWait,
-        Mux
+        Mux,
+        MuxAudio,
+        MuxVideo,
+        MuxFinalize
     }
 
     private readonly long _startedAt = Stopwatch.GetTimestamp();
@@ -21,6 +24,8 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
     private readonly Lock _gate = new();
 
     public string GpuName { get; } = gpuName;
+
+    public string OutputDrive { get; } = OutputDriveProbe.Describe(outputPath);
 
     public string? ParallelSkipReason { get; set; }
 
@@ -46,6 +51,15 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         }
     }
 
+    public void AddMux(Stage part, TimeSpan elapsed)
+    {
+        lock (_gate)
+        {
+            _stages[(int)Stage.Mux] = _stages[(int)Stage.Mux].GetValueOrDefault() + elapsed;
+            _stages[(int)part] = _stages[(int)part].GetValueOrDefault() + elapsed;
+        }
+    }
+
     public void WriteLog(
         string status,
         int totalFrames = 0,
@@ -62,16 +76,22 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         TimeSpan? transferSpan;
         TimeSpan? encodeWaitSpan;
         TimeSpan? muxSpan;
+        TimeSpan? muxAudioSpan;
+        TimeSpan? muxVideoSpan;
+        TimeSpan? muxFinalizeSpan;
         lock (_gate)
         {
             renderSpan = _stages[(int)Stage.Render];
             transferSpan = _stages[(int)Stage.Transfer];
             encodeWaitSpan = _stages[(int)Stage.EncodeWait];
             muxSpan = _stages[(int)Stage.Mux];
+            muxAudioSpan = _stages[(int)Stage.MuxAudio];
+            muxVideoSpan = _stages[(int)Stage.MuxVideo];
+            muxFinalizeSpan = _stages[(int)Stage.MuxFinalize];
         }
 
         var message = FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
+            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} mux_audio_ms={Format(muxAudioSpan)} mux_video_ms={Format(muxVideoSpan)} mux_finalize_ms={Format(muxFinalizeSpan)} drive={OutputDrive} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
         Log.Default.Write(message);
 
         SentryReporter.ReportExportSummary(new SentryReporter.ExportReport(
@@ -98,7 +118,11 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
             ParallelSkipReason,
             PluginLaneChunks,
             TotalChunks,
-            LanePlugins));
+            LanePlugins,
+            ToRoundedMs(muxAudioSpan),
+            ToRoundedMs(muxVideoSpan),
+            ToRoundedMs(muxFinalizeSpan),
+            OutputDrive));
     }
 
     private static string Format(TimeSpan? elapsed)

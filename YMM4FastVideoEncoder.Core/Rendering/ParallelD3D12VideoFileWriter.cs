@@ -284,7 +284,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             finally
             {
                 _muxer.Dispose();
-                _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                _timing.AddMux(ExportTiming.Stage.MuxFinalize, Stopwatch.GetElapsedTime(muxStart));
             }
         }
         finally
@@ -410,14 +410,14 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                 {
                     var muxStart = Stopwatch.GetTimestamp();
                     _muxer.WriteAudio(audioChunk);
-                    _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                    _timing.AddMux(ExportTiming.Stage.MuxAudio, Stopwatch.GetElapsedTime(muxStart));
                 }
 
                 if (hasVideoPacket)
                 {
                     var muxStart = Stopwatch.GetTimestamp();
                     _muxer.WriteVideoPacket(videoPacket);
-                    _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+                    _timing.AddMux(ExportTiming.Stage.MuxVideo, Stopwatch.GetElapsedTime(muxStart));
                 }
 
                 if (!needSequential)
@@ -489,7 +489,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
 
             var muxStart = Stopwatch.GetTimestamp();
             _muxer.WriteVideoPacket(packet);
-            _timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(muxStart));
+            _timing.AddMux(ExportTiming.Stage.MuxVideo, Stopwatch.GetElapsedTime(muxStart));
         }
     }
 

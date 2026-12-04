@@ -48,7 +48,7 @@ internal class MeasuredVideoFileWriter(IVideoFileWriter writer, ExportTiming tim
         }
         finally
         {
-            Timing.Add(ExportTiming.Stage.Mux, Stopwatch.GetElapsedTime(startedAt));
+            Timing.AddMux(ExportTiming.Stage.MuxFinalize, Stopwatch.GetElapsedTime(startedAt));
             Timing.WriteLog(status, _videoFramesWritten);
         }
     }
