@@ -235,9 +235,26 @@ internal static partial class SentryReporter
         if (string.IsNullOrEmpty(text))
             return string.Empty;
 
-        var sanitized = WindowsPathRegex().Replace(text, "[PATH]");
+        var sanitized = text;
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            sanitized = sanitized.Replace(userProfile, "[USER_DIR]", StringComparison.OrdinalIgnoreCase);
+            var slashProfile = userProfile.Replace('\\', '/');
+            if (!string.Equals(slashProfile, userProfile, StringComparison.OrdinalIgnoreCase))
+                sanitized = sanitized.Replace(slashProfile, "[USER_DIR]", StringComparison.OrdinalIgnoreCase);
+        }
+
+        sanitized = QuotedPathRegex().Replace(sanitized, static m => $"{m.Groups[1].Value}[PATH]{m.Groups[1].Value}");
+        sanitized = WindowsPathWithSpacesRegex().Replace(sanitized, "[PATH]");
+        sanitized = WindowsPathRegex().Replace(sanitized, "[PATH]");
         sanitized = UncPathRegex().Replace(sanitized, "[PATH]");
         sanitized = UnixHomePathRegex().Replace(sanitized, "[PATH]");
+
+        var userName = Environment.UserName;
+        if (!string.IsNullOrWhiteSpace(userName) && userName.Length >= 3)
+            sanitized = sanitized.Replace(userName, "[USER]", StringComparison.OrdinalIgnoreCase);
+
         return sanitized;
     }
 
@@ -529,7 +546,13 @@ internal static partial class SentryReporter
 #endif
     }
 
-    [GeneratedRegex(@"[A-Za-z]:\\[^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"([""'])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home)/)[^""'\r\n]+?\1", RegexOptions.CultureInvariant)]
+    private static partial Regex QuotedPathRegex();
+
+    [GeneratedRegex(@"(?:[A-Za-z]:[\\/]|\\\\)(?:[^<>|""'\r\n:;?*\\/]+[\\/])+[^<>|""'\r\n:;?*\s\\/]+\.[A-Za-z0-9]{1,8}", RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsPathWithSpacesRegex();
+
+    [GeneratedRegex(@"[A-Za-z]:[\\/][^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
     private static partial Regex WindowsPathRegex();
 
     [GeneratedRegex(@"\\\\[^\s""'<>|,;\)\]]+", RegexOptions.CultureInvariant)]
