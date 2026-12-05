@@ -52,7 +52,9 @@ internal static partial class SentryReporter
         double? GpuConvertWaitMs = null,
         double? GpuEncodeWaitMs = null,
         double? ReadbackWaitMs = null,
-        double? PacketCallbackMs = null);
+        double? PacketCallbackMs = null,
+        ProjectProfile? Project = null,
+        HardwareProfile? Hardware = null);
 
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
@@ -111,6 +113,11 @@ internal static partial class SentryReporter
         tags["parallel_skip"] = report.ParallelSkipReason ?? "none";
         tags["output_drive"] = report.OutputDrive;
         tags["session_skip"] = report.SessionSkipReason ?? "none";
+        if (report.Hardware is { } hardware)
+        {
+            tags["cpu_name"] = hardware.CpuName;
+            tags["gpu_driver"] = hardware.GpuDriver;
+        }
 
         // Sentry keeps at most MaxMeasurements custom measurements per transaction and drops the rest
         // (it kept the first ten in name order). The most useful numbers go there; every number is
@@ -150,6 +157,18 @@ internal static partial class SentryReporter
             traceData[name] = number;
             if (measurements.Count < MaxMeasurements)
                 measurements[name] = CreateMeasurement(number, unit);
+        }
+
+        if (report.Hardware is { } hw)
+        {
+            traceData["ram_gb"] = hw.RamGb;
+            traceData["vram_gb"] = hw.GpuVramGb;
+        }
+
+        if (report.Project is { } project)
+        {
+            foreach (var (name, value) in project.ToNumbers())
+                traceData[name] = value;
         }
 
         var exportContext = new Dictionary<string, object?>

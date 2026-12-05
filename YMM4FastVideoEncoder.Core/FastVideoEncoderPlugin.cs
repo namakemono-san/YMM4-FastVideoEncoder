@@ -116,7 +116,8 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                             var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, gpuName, path)
                             {
                                 EncoderSessions = sessionCount,
-                                SessionSkipReason = sessionSkipReason
+                                SessionSkipReason = sessionSkipReason,
+                                Project = ProjectProfile.TryAnalyze(scene, start, end)
                             };
                             var multiWriter = new ParallelD3D12VideoFileWriter(
                                 path,
@@ -181,6 +182,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 }
 
                 var (rangeStart, rangeEnd) = ResolveEncodeRange(parallelScene);
+                timing.Project = ProjectProfile.TryAnalyze(parallelScene, rangeStart, rangeEnd);
                 var supportsBitmapWriter = innerWriter is IVideoFileWriter2;
                 var plan = RenderScheduler.CreatePlan(parallelScene, rangeStart, rangeEnd, supportsBitmapWriter);
                 if (plan.Workers < 2)

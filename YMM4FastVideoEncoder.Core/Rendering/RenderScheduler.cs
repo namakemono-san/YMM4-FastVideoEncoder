@@ -407,6 +407,13 @@ internal static class RenderScheduler
         return (flags, [.. lanePlugins]);
     }
 
+    internal static bool UsesExternalPlugin(IItem item)
+    {
+        var external = new HashSet<string>(StringComparer.Ordinal);
+        CollectExternalAssemblies(item, external);
+        return external.Count > 0;
+    }
+
     private static readonly HashSet<string> ParallelSafePluginAssemblies = new(StringComparer.Ordinal)
     {
         "YMM4LiquidGlass",
