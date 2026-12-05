@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <d3d11.h>
 
+#include "encoder_api.h"
+
 namespace fve
 {
     class video_encoder
@@ -25,5 +27,10 @@ namespace fve
         virtual HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out) = 0;
         virtual HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out) = 0;
         virtual HRESULT finalize(std::wstring& error_out) = 0;
+        virtual bool get_wait_stats(fve_encoder_wait_stats& out_stats) const
+        {
+            static_cast<void>(out_stats);
+            return false;
+        }
     };
 }

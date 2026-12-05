@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using YMM4FastVideoEncoder.Core.Encoding;
 using YMM4FastVideoEncoder.Core.Telemetry;
 using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Project;
@@ -16,7 +17,12 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         Mux,
         MuxAudio,
         MuxVideo,
-        MuxFinalize
+        MuxFinalize,
+        GpuRenderWait,
+        GpuConvertWait,
+        GpuEncodeWait,
+        ReadbackWait,
+        PacketCallback
     }
 
     private readonly long _startedAt = Stopwatch.GetTimestamp();
@@ -64,6 +70,22 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         }
     }
 
+    /// <summary>Adds one encoder session's blocked time, which is the part of <see cref="Stage.Transfer"/> spent waiting on the GPU.</summary>
+    public void AddEncoderWaits(NativeEncoderInterop.FveEncoderWaitStats stats)
+    {
+        lock (_gate)
+        {
+            AddMicroseconds(Stage.GpuRenderWait, stats.RenderWaitUs);
+            AddMicroseconds(Stage.GpuConvertWait, stats.ConvertWaitUs);
+            AddMicroseconds(Stage.GpuEncodeWait, stats.EncodeWaitUs);
+            AddMicroseconds(Stage.ReadbackWait, stats.ReadbackWaitUs);
+            AddMicroseconds(Stage.PacketCallback, stats.CallbackUs);
+        }
+
+        void AddMicroseconds(Stage stage, ulong microseconds)
+            => _stages[(int)stage] = _stages[(int)stage].GetValueOrDefault() + TimeSpan.FromMicroseconds(microseconds);
+    }
+
     public void WriteLog(
         string status,
         int totalFrames = 0,
@@ -83,6 +105,11 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         TimeSpan? muxAudioSpan;
         TimeSpan? muxVideoSpan;
         TimeSpan? muxFinalizeSpan;
+        TimeSpan? gpuRenderWaitSpan;
+        TimeSpan? gpuConvertWaitSpan;
+        TimeSpan? gpuEncodeWaitSpan;
+        TimeSpan? readbackWaitSpan;
+        TimeSpan? packetCallbackSpan;
         lock (_gate)
         {
             renderSpan = _stages[(int)Stage.Render];
@@ -92,10 +119,15 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
             muxAudioSpan = _stages[(int)Stage.MuxAudio];
             muxVideoSpan = _stages[(int)Stage.MuxVideo];
             muxFinalizeSpan = _stages[(int)Stage.MuxFinalize];
+            gpuRenderWaitSpan = _stages[(int)Stage.GpuRenderWait];
+            gpuConvertWaitSpan = _stages[(int)Stage.GpuConvertWait];
+            gpuEncodeWaitSpan = _stages[(int)Stage.GpuEncodeWait];
+            readbackWaitSpan = _stages[(int)Stage.ReadbackWait];
+            packetCallbackSpan = _stages[(int)Stage.PacketCallback];
         }
 
         var message = FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} mux_audio_ms={Format(muxAudioSpan)} mux_video_ms={Format(muxVideoSpan)} mux_finalize_ms={Format(muxFinalizeSpan)} drive={OutputDrive} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} sessions={EncoderSessions} session_skip={SessionSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
+            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} mux_audio_ms={Format(muxAudioSpan)} mux_video_ms={Format(muxVideoSpan)} mux_finalize_ms={Format(muxFinalizeSpan)} gpu_render_wait_ms={Format(gpuRenderWaitSpan)} gpu_convert_wait_ms={Format(gpuConvertWaitSpan)} gpu_encode_wait_ms={Format(gpuEncodeWaitSpan)} readback_wait_ms={Format(readbackWaitSpan)} packet_callback_ms={Format(packetCallbackSpan)} drive={OutputDrive} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} sessions={EncoderSessions} session_skip={SessionSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
         Log.Default.Write(message);
 
         SentryReporter.ReportExportSummary(new SentryReporter.ExportReport(
@@ -128,7 +160,12 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
             ToRoundedMs(muxFinalizeSpan),
             OutputDrive,
             EncoderSessions,
-            SessionSkipReason));
+            SessionSkipReason,
+            ToRoundedMs(gpuRenderWaitSpan),
+            ToRoundedMs(gpuConvertWaitSpan),
+            ToRoundedMs(gpuEncodeWaitSpan),
+            ToRoundedMs(readbackWaitSpan),
+            ToRoundedMs(packetCallbackSpan)));
     }
 
     private static string Format(TimeSpan? elapsed)

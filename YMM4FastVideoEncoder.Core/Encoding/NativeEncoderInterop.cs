@@ -211,6 +211,20 @@ internal static partial class NativeEncoderInterop
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int FveFlushChunk(nint handle);
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FveEncoderWaitStats
+    {
+        public ulong RenderWaitUs;
+        public ulong ConvertWaitUs;
+        public ulong EncodeWaitUs;
+        public ulong ReadbackWaitUs;
+        public ulong CallbackUs;
+    }
+
+    [LibraryImport(DllName, EntryPoint = "fve_get_encoder_wait_stats")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveGetEncoderWaitStats(nint handle, out FveEncoderWaitStats stats);
+
     [LibraryImport(DllName, EntryPoint = "fve_create_mp4_muxer")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int FveCreateMp4Muxer(

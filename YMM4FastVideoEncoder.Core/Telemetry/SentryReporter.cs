@@ -47,7 +47,12 @@ internal static partial class SentryReporter
         double? MuxFinalizeMs = null,
         string OutputDrive = "unknown",
         int EncoderSessions = 0,
-        string? SessionSkipReason = null);
+        string? SessionSkipReason = null,
+        double? GpuRenderWaitMs = null,
+        double? GpuConvertWaitMs = null,
+        double? GpuEncodeWaitMs = null,
+        double? ReadbackWaitMs = null,
+        double? PacketCallbackMs = null);
 
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
@@ -132,6 +137,16 @@ internal static partial class SentryReporter
             measurements["mux_video_ms"] = CreateMeasurement(muxVideoMs, "millisecond");
         if (report.MuxFinalizeMs is { } muxFinalizeMs)
             measurements["mux_finalize_ms"] = CreateMeasurement(muxFinalizeMs, "millisecond");
+        if (report.GpuRenderWaitMs is { } gpuRenderWaitMs)
+            measurements["gpu_render_wait_ms"] = CreateMeasurement(gpuRenderWaitMs, "millisecond");
+        if (report.GpuConvertWaitMs is { } gpuConvertWaitMs)
+            measurements["gpu_convert_wait_ms"] = CreateMeasurement(gpuConvertWaitMs, "millisecond");
+        if (report.GpuEncodeWaitMs is { } gpuEncodeWaitMs)
+            measurements["gpu_encode_wait_ms"] = CreateMeasurement(gpuEncodeWaitMs, "millisecond");
+        if (report.ReadbackWaitMs is { } readbackWaitMs)
+            measurements["readback_wait_ms"] = CreateMeasurement(readbackWaitMs, "millisecond");
+        if (report.PacketCallbackMs is { } packetCallbackMs)
+            measurements["packet_callback_ms"] = CreateMeasurement(packetCallbackMs, "millisecond");
 
         var exportContext = new Dictionary<string, object?>
         {
@@ -149,6 +164,11 @@ internal static partial class SentryReporter
             ["mux_audio_ms"] = report.MuxAudioMs,
             ["mux_video_ms"] = report.MuxVideoMs,
             ["mux_finalize_ms"] = report.MuxFinalizeMs,
+            ["gpu_render_wait_ms"] = report.GpuRenderWaitMs,
+            ["gpu_convert_wait_ms"] = report.GpuConvertWaitMs,
+            ["gpu_encode_wait_ms"] = report.GpuEncodeWaitMs,
+            ["readback_wait_ms"] = report.ReadbackWaitMs,
+            ["packet_callback_ms"] = report.PacketCallbackMs,
             ["output_drive"] = report.OutputDrive,
             ["total_ms"] = Math.Round(report.TotalMs, 3),
             ["effective_fps"] = Math.Round(effectiveFps, 2),

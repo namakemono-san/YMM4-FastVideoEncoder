@@ -145,6 +145,15 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         ThrowIfCallbackFailed();
     }
 
+    /// <summary>Time spent blocked inside the encoder per pipeline stage; null when the backend does not report it.</summary>
+    public NativeEncoderInterop.FveEncoderWaitStats? TryGetWaitStats()
+    {
+        if (_disposed || _handle == 0)
+            return null;
+
+        return NativeEncoderInterop.FveGetEncoderWaitStats(_handle, out var stats) >= 0 ? stats : null;
+    }
+
     public void Dispose()
     {
         if (_disposed)

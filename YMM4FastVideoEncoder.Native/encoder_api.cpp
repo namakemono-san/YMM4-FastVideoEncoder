@@ -333,6 +333,22 @@ FVE_API int32_t fve_flush_chunk(void* handle)
     });
 }
 
+FVE_API int32_t fve_get_encoder_wait_stats(void* handle, fve_encoder_wait_stats* out_stats)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!handle || !out_stats)
+        {
+            set_last_error_text(L"encoder handle or output is null");
+            return E_INVALIDARG;
+        }
+
+        *out_stats = {};
+        const auto* encoder = static_cast<const fve::video_encoder*>(handle);
+        return encoder->get_wait_stats(*out_stats) ? S_OK : E_NOTIMPL;
+    });
+}
+
 FVE_API int32_t fve_create_mp4_muxer(
     const fve_encoder_config* config,
     const uint8_t* sps_pps,

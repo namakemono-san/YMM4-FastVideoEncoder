@@ -763,6 +763,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     {
         for (var i = 0; i < _sessions.Length; i++)
         {
+            if (_sessions[i]?.TryGetWaitStats() is { } stats)
+                _timing.AddEncoderWaits(stats);
             _sessions[i]?.Dispose();
             _sessions[i] = null;
         }

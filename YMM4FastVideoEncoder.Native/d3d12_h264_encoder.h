@@ -56,6 +56,7 @@ namespace fve
         HRESULT write_audio_float(const float* samples, uint32_t sample_count, std::wstring& error_out) override;
         HRESULT write_audio_aac(const uint8_t* data, uint32_t size, uint32_t sample_frames, std::wstring& error_out) override;
         HRESULT finalize(std::wstring& error_out) override;
+        bool get_wait_stats(fve_encoder_wait_stats& out_stats) const override;
 
     private:
         struct frame_slot
@@ -72,6 +73,7 @@ namespace fve
             Microsoft::WRL::ComPtr<ID3D12Resource> shared_bgra_dx12;
             std::vector<std::pair<uint64_t, uint64_t>> subregion_ranges;
             uint64_t frame_index = 0;
+            uint64_t shared_fence_value = 0;
             uint64_t vp_fence_value = 0;
             uint64_t enc_fence_value = 0;
             uint64_t copy_fence_value = 0;
@@ -95,7 +97,7 @@ namespace fve
         HRESULT flush_next_encode(std::wstring& error_out);
         HRESULT flush_next_copy(std::wstring& error_out);
         HRESULT wait_for_slot_available(uint32_t slot_idx, std::wstring& error_out);
-        static HRESULT wait_fence(ID3D12Fence* fence, HANDLE event_handle, uint64_t value, std::wstring& error_out);
+        static HRESULT wait_fence(ID3D12Fence* fence, HANDLE event_handle, uint64_t value, std::wstring& error_out, uint64_t* blocked_ticks = nullptr);
         void cleanup();
 
         mf_muxer muxer_;
@@ -137,6 +139,17 @@ namespace fve
         HANDLE vp_event_ = nullptr;
         HANDLE enc_event_ = nullptr;
         HANDLE copy_event_ = nullptr;
+        HANDLE shared_event_ = nullptr;
+
+        struct wait_ticks
+        {
+            uint64_t render = 0;
+            uint64_t convert = 0;
+            uint64_t encode = 0;
+            uint64_t readback = 0;
+            uint64_t callback = 0;
+        };
+        wait_ticks wait_ticks_{};
 
         uint64_t bitstream_buffer_size_ = 0;
         uint64_t raw_metadata_buffer_size_ = 0;

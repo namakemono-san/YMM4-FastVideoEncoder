@@ -927,7 +927,8 @@ namespace fve
         vp_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         enc_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         copy_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!vp_event_ || !enc_event_ || !copy_event_)
+        shared_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!vp_event_ || !enc_event_ || !copy_event_ || !shared_event_)
         {
             error_out = L"CreateEventW failed";
             return HRESULT_FROM_WIN32(GetLastError());
@@ -1403,6 +1404,7 @@ namespace fve
             return hr;
 
         uint32_t nv12_idx = slot_idx;
+        slots_[slot_idx].shared_fence_value = 0;
         if (can_reuse)
         {
             nv12_idx = static_cast<uint32_t>(last_valid_nv12_slot_);
@@ -1411,12 +1413,12 @@ namespace fve
         {
             if (nv12_last_enc_fence_[slot_idx] > 0)
             {
-                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out)))
+                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out, &wait_ticks_.encode)))
                     return hr;
             }
             if (slots_[slot_idx].vp_fence_value > 0)
             {
-                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out)))
+                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out, &wait_ticks_.convert)))
                     return hr;
             }
 
@@ -1428,6 +1430,7 @@ namespace fve
                 error_out = format_hr(L"ID3D11DeviceContext4::Signal", hr);
                 return hr;
             }
+            slots_[slot_idx].shared_fence_value = shared_fence_value_;
             dx11_context4_->Flush();
         }
 
@@ -1465,6 +1468,7 @@ namespace fve
             return hr;
 
         uint32_t nv12_idx = slot_idx;
+        slots_[slot_idx].shared_fence_value = 0;
         if (can_reuse)
         {
             nv12_idx = static_cast<uint32_t>(last_valid_nv12_slot_);
@@ -1473,12 +1477,12 @@ namespace fve
         {
             if (nv12_last_enc_fence_[slot_idx] > 0)
             {
-                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out)))
+                if (FAILED(hr = wait_fence(enc_fence_.Get(), enc_event_, nv12_last_enc_fence_[slot_idx], error_out, &wait_ticks_.encode)))
                     return hr;
             }
             if (slots_[slot_idx].vp_fence_value > 0)
             {
-                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out)))
+                if (FAILED(hr = wait_fence(vp_fence_.Get(), vp_event_, slots_[slot_idx].vp_fence_value, error_out, &wait_ticks_.convert)))
                     return hr;
             }
 
@@ -1490,6 +1494,7 @@ namespace fve
                 error_out = format_hr(L"ID3D11DeviceContext4::Signal(cpu)", hr);
                 return hr;
             }
+            slots_[slot_idx].shared_fence_value = shared_fence_value_;
             dx11_context4_->Flush();
         }
 
@@ -1879,7 +1884,15 @@ namespace fve
         auto& slot = slots_[slot_idx];
         slot.pending_encode = false;
 
-        HRESULT hr = wait_fence(enc_fence_.Get(), enc_event_, slot.enc_fence_value, error_out);
+        // Wait for each stage in pipeline order so the blocked time is split by stage:
+        // D3D11 (YMM4 drawing and the copy into the shared texture), video processor, encoder.
+        HRESULT hr = wait_fence(dx12_shared_fence_.Get(), shared_event_, slot.shared_fence_value, error_out, &wait_ticks_.render);
+        if (FAILED(hr))
+            return hr;
+        hr = wait_fence(vp_fence_.Get(), vp_event_, slot.vp_fence_value, error_out, &wait_ticks_.convert);
+        if (FAILED(hr))
+            return hr;
+        hr = wait_fence(enc_fence_.Get(), enc_event_, slot.enc_fence_value, error_out, &wait_ticks_.encode);
         if (FAILED(hr))
             return hr;
 
@@ -2003,7 +2016,7 @@ namespace fve
         auto& slot = slots_[slot_idx];
         slot.pending_copy = false;
 
-        HRESULT hr = wait_fence(copy_fence_.Get(), copy_event_, slot.copy_fence_value, error_out);
+        HRESULT hr = wait_fence(copy_fence_.Get(), copy_event_, slot.copy_fence_value, error_out, &wait_ticks_.readback);
         if (FAILED(hr))
             return hr;
 
@@ -2024,7 +2037,12 @@ namespace fve
                 const auto [offset, size] = slot.subregion_ranges[0];
                 if (packet_callback_)
                 {
+                    LARGE_INTEGER callback_start{};
+                    QueryPerformanceCounter(&callback_start);
                     packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, base + offset, static_cast<uint32_t>(size));
+                    LARGE_INTEGER callback_end{};
+                    QueryPerformanceCounter(&callback_end);
+                    wait_ticks_.callback += static_cast<uint64_t>(callback_end.QuadPart - callback_start.QuadPart);
                     hr = S_OK;
                 }
                 else
@@ -2039,7 +2057,12 @@ namespace fve
                     nal_scratch_.insert(nal_scratch_.end(), base + offset, base + offset + size);
                 if (packet_callback_)
                 {
+                    LARGE_INTEGER callback_start{};
+                    QueryPerformanceCounter(&callback_start);
                     packet_callback_(packet_user_data_, slot.frame_index, slot.is_idr ? 1 : 0, nal_scratch_.data(), static_cast<uint32_t>(nal_scratch_.size()));
+                    LARGE_INTEGER callback_end{};
+                    QueryPerformanceCounter(&callback_end);
+                    wait_ticks_.callback += static_cast<uint64_t>(callback_end.QuadPart - callback_start.QuadPart);
                     hr = S_OK;
                 }
                 else
@@ -2092,7 +2115,25 @@ namespace fve
         return FAILED(first_hr) ? first_hr : mux_hr;
     }
 
-    HRESULT dx12_h264_encoder::wait_fence(ID3D12Fence* fence, HANDLE const event_handle, const uint64_t value, std::wstring& error_out)
+    bool dx12_h264_encoder::get_wait_stats(fve_encoder_wait_stats& out_stats) const
+    {
+        LARGE_INTEGER frequency{};
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+            return false;
+
+        const auto to_us = [&](const uint64_t ticks) {
+            const auto freq = static_cast<uint64_t>(frequency.QuadPart);
+            return ticks / freq * 1'000'000ull + ticks % freq * 1'000'000ull / freq;
+        };
+        out_stats.render_wait_us = to_us(wait_ticks_.render);
+        out_stats.convert_wait_us = to_us(wait_ticks_.convert);
+        out_stats.encode_wait_us = to_us(wait_ticks_.encode);
+        out_stats.readback_wait_us = to_us(wait_ticks_.readback);
+        out_stats.callback_us = to_us(wait_ticks_.callback);
+        return true;
+    }
+
+    HRESULT dx12_h264_encoder::wait_fence(ID3D12Fence* fence, HANDLE const event_handle, const uint64_t value, std::wstring& error_out, uint64_t* const blocked_ticks)
     {
         if (!fence || value == 0)
             return S_OK;
@@ -2111,7 +2152,15 @@ namespace fve
             return hr;
         }
 
+        LARGE_INTEGER wait_start{};
+        QueryPerformanceCounter(&wait_start);
         const DWORD wait_result = WaitForSingleObject(event_handle, 30000);
+        if (blocked_ticks)
+        {
+            LARGE_INTEGER wait_end{};
+            QueryPerformanceCounter(&wait_end);
+            *blocked_ticks += static_cast<uint64_t>(wait_end.QuadPart - wait_start.QuadPart);
+        }
         if (wait_result == WAIT_TIMEOUT)
         {
             error_out = L"Timed out waiting for D3D12 fence";
@@ -2185,6 +2234,11 @@ namespace fve
         {
             CloseHandle(copy_event_);
             copy_event_ = nullptr;
+        }
+        if (shared_event_)
+        {
+            CloseHandle(shared_event_);
+            shared_event_ = nullptr;
         }
     }
 }

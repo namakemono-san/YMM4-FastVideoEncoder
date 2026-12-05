@@ -54,6 +54,17 @@ struct fve_mf_probe_result
     wchar_t encoder_name[128];
 };
 
+// Time the calling thread spent blocked on each pipeline stage, in microseconds.
+// The stages are waited in pipeline order, so a long render wait is not counted again as an encode wait.
+struct fve_encoder_wait_stats
+{
+    uint64_t render_wait_us;
+    uint64_t convert_wait_us;
+    uint64_t encode_wait_us;
+    uint64_t readback_wait_us;
+    uint64_t callback_us;
+};
+
 using fve_packet_callback = void(__cdecl*)(
     void* user_data,
     uint64_t frame_index,
@@ -116,6 +127,8 @@ FVE_API int32_t fve_begin_chunk(
     uint32_t idr_pic_id);
 
 FVE_API int32_t fve_flush_chunk(void* handle);
+
+FVE_API int32_t fve_get_encoder_wait_stats(void* handle, fve_encoder_wait_stats* out_stats);
 
 FVE_API int32_t fve_create_mp4_muxer(
     const fve_encoder_config* config,
