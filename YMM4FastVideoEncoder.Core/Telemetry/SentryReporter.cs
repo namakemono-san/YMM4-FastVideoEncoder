@@ -70,6 +70,7 @@ internal static partial class SentryReporter
 
     private static int _errorEventsSent;
     private static int _summaryEventsSent;
+    private static readonly Lock SendLock = new();
     private static Task? _lastSendTask;
 
     static SentryReporter()
@@ -97,13 +98,17 @@ internal static partial class SentryReporter
     {
         Log.Default.Write(FormatReportLine(report));
 
-        if (!CanSendTelemetry() || report.Status == "writer_cancelled" || report.TotalFrames < MinSummaryFrames)
+        var sentryDsn = ConfiguredDsn.Value;
+        var statsUrl = ConfiguredStatsUrl.Value;
+        if (!FastVideoEncoderSettings.Default.SendAnonymousTelemetry
+            || (sentryDsn is null && statsUrl is null)
+            || report.Status == "writer_cancelled"
+            || report.TotalFrames < MinSummaryFrames)
             return;
 
         if (Interlocked.Increment(ref _summaryEventsSent) > MaxSummaryEventsPerProcess)
             return;
 
-        var dsn = ConfiguredDsn.Value!.Value;
         var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
         var tags = CreateBaseTags(report.GpuName, report.Width, report.Height, report.Fps);
         tags["writer_mode"] = report.Writer;
@@ -206,6 +211,12 @@ internal static partial class SentryReporter
             ["encoder_sessions"] = report.EncoderSessions,
             ["session_skip"] = report.SessionSkipReason
         };
+
+        if (statsUrl is not null)
+            EnqueueStats(statsUrl, () => BuildStatsBody(tags, traceData, report.LanePlugins));
+
+        if (sentryDsn is not { } dsn)
+            return;
 
         var traceStatus = report.Status.Contains("error", StringComparison.OrdinalIgnoreCase) ? "internal_error" : "ok";
         EnqueueRawEnvelope(dsn, () => BuildTransactionEnvelope(dsn, $"export.{report.Writer}", report.TotalMs, traceStatus, tags, measurements, traceData, exportContext));
@@ -582,7 +593,7 @@ internal static partial class SentryReporter
             return;
         }
 
-        var task = Task.Run(async () =>
+        TrackSend(Task.Run(async () =>
         {
             try
             {
@@ -598,8 +609,18 @@ internal static partial class SentryReporter
             {
                 Debug.WriteLine(ex.Message);
             }
-        });
-        Volatile.Write(ref _lastSendTask, task);
+        }));
+    }
+
+    // Keeps every unfinished send, not just the newest, so Flush at exit waits for both the Sentry
+    // event and the stats post of the same export.
+    private static void TrackSend(Task task)
+    {
+        lock (SendLock)
+        {
+            var previous = _lastSendTask;
+            Volatile.Write(ref _lastSendTask, previous is { IsCompleted: false } ? Task.WhenAll(previous, task) : task);
+        }
     }
 
     private static bool CanSendTelemetry()

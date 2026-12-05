@@ -48,6 +48,10 @@
       <_Parameter1>SentryDsn</_Parameter1>
       <_Parameter2>$(FVE_SENTRY_DSN)</_Parameter2>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(FVE_STATS_URL)' != ''">
+      <_Parameter1>StatsUrl</_Parameter1>
+      <_Parameter2>$(FVE_STATS_URL)</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

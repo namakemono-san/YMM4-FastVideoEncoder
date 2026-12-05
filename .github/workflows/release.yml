@@ -44,7 +44,8 @@ jobs:
           YMM4_PATH: ${{ steps.ymm4.outputs.path }}
           VERSION: ${{ steps.version.outputs.version }}
           FVE_SENTRY_DSN: ${{ secrets.FVE_SENTRY_DSN }}
-        run: msbuild YMM4FastVideoEncoder.sln -restore -m -p:Configuration=Release -p:Version="$env:VERSION" -p:FVE_SENTRY_DSN="$env:FVE_SENTRY_DSN"
+          FVE_STATS_URL: ${{ secrets.FVE_STATS_URL }}
+        run: msbuild YMM4FastVideoEncoder.sln -restore -m -p:Configuration=Release -p:Version="$env:VERSION" -p:FVE_SENTRY_DSN="$env:FVE_SENTRY_DSN" -p:FVE_STATS_URL="$env:FVE_STATS_URL"
 
       - name: Test
         shell: pwsh
