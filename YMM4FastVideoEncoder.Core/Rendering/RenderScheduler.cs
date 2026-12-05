@@ -112,19 +112,21 @@ internal static class RenderScheduler
             : new Plan(start, end, workers, windowSize, useGpuRing, chunks, videoBoundaries, availableVram);
     }
 
-    public static (int SessionCount, List<(int Start, int End)> Chunks) CreateMultiSessionD3D12Plan(Scene scene, Plan plan, bool allowSingleSessionChunking = false)
+    internal readonly record struct MultiSessionPlan(int SessionCount, List<(int Start, int End)> Chunks, string? SkipReason);
+
+    public static MultiSessionPlan CreateMultiSessionD3D12Plan(Scene scene, Plan plan, bool allowSingleSessionChunking = false)
     {
         var frameCount = plan.End - plan.Start;
         if (frameCount <= 0)
-            return (1, []);
+            return new(1, [], "empty_range");
 
         var maxGop = Math.Clamp(scene.FPS * 2, 30, 120);
         if (plan.Workers < 2 || frameCount < 120)
         {
-            if (allowSingleSessionChunking && frameCount >= MinParallelFrames)
-                return (1, CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries));
-
-            return (1, [(plan.Start, plan.End)]);
+            var reason = plan.Workers < 2 ? plan.SequentialReason ?? "single_worker" : "short_range";
+            return SingleSession(allowSingleSessionChunking && frameCount >= MinParallelFrames
+                ? CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries)
+                : null, reason);
         }
 
         const ulong bytesPerSession = 160UL * 1024 * 1024;
@@ -135,9 +137,9 @@ internal static class RenderScheduler
         var sessionCount = Math.Min(plan.Workers, vramSessions);
         if (sessionCount < 2)
         {
-            return allowSingleSessionChunking
-                ? (1, CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries))
-                : (1, [(plan.Start, plan.End)]);
+            return SingleSession(allowSingleSessionChunking
+                ? CreateFixedChunks(plan.Start, plan.End, maxGop, plan.VideoBoundaries)
+                : null, "vram");
         }
 
         var chunkFrames = frameCount >= sessionCount * maxGop
@@ -146,11 +148,12 @@ internal static class RenderScheduler
         var chunks = CreateFixedChunks(plan.Start, plan.End, chunkFrames, plan.VideoBoundaries);
         sessionCount = Math.Min(sessionCount, chunks.Count);
         if (sessionCount >= 2)
-            return (sessionCount, chunks);
+            return new(sessionCount, chunks, null);
 
-        return allowSingleSessionChunking
-            ? (1, chunks)
-            : (1, [(plan.Start, plan.End)]);
+        return SingleSession(allowSingleSessionChunking ? chunks : null, "few_chunks");
+
+        MultiSessionPlan SingleSession(List<(int Start, int End)>? chunked, string reason)
+            => new(1, chunked ?? [(plan.Start, plan.End)], reason);
     }
 
     // Each chunk is encoded as an IDR-led stream, possibly on a different encoder session.

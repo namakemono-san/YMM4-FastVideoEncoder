@@ -45,7 +45,9 @@ internal static partial class SentryReporter
         double? MuxAudioMs = null,
         double? MuxVideoMs = null,
         double? MuxFinalizeMs = null,
-        string OutputDrive = "unknown");
+        string OutputDrive = "unknown",
+        int EncoderSessions = 0,
+        string? SessionSkipReason = null);
 
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
@@ -102,6 +104,7 @@ internal static partial class SentryReporter
         tags["diff_cache_on"] = report.UseChunkDiffCache ? "true" : "false";
         tags["parallel_skip"] = report.ParallelSkipReason ?? "none";
         tags["output_drive"] = report.OutputDrive;
+        tags["session_skip"] = report.SessionSkipReason ?? "none";
 
         var measurements = new Dictionary<string, Dictionary<string, object>>
         {
@@ -112,7 +115,8 @@ internal static partial class SentryReporter
             ["cache_hits"] = CreateMeasurement(report.CacheHits, "none"),
             ["chunk_hits"] = CreateMeasurement(report.ChunkHits, "none"),
             ["plugin_lane_chunks"] = CreateMeasurement(report.PluginLaneChunks, "none"),
-            ["total_chunks"] = CreateMeasurement(report.TotalChunks, "none")
+            ["total_chunks"] = CreateMeasurement(report.TotalChunks, "none"),
+            ["encoder_sessions"] = CreateMeasurement(report.EncoderSessions, "none")
         };
         if (report.RenderMs is { } renderMs)
             measurements["render_ms"] = CreateMeasurement(renderMs, "millisecond");
@@ -155,7 +159,9 @@ internal static partial class SentryReporter
             ["chunk_misses"] = report.ChunkMisses,
             ["plugin_lane_chunks"] = report.PluginLaneChunks,
             ["total_chunks"] = report.TotalChunks,
-            ["lane_plugins"] = report.LanePlugins ?? []
+            ["lane_plugins"] = report.LanePlugins ?? [],
+            ["encoder_sessions"] = report.EncoderSessions,
+            ["session_skip"] = report.SessionSkipReason
         };
 
         var traceStatus = report.Status.Contains("error", StringComparison.OrdinalIgnoreCase) ? "internal_error" : "ok";
@@ -230,7 +236,7 @@ internal static partial class SentryReporter
         var effectiveFps = report.TotalMs > 0 ? report.TotalFrames / (report.TotalMs / 1000.0) : 0.0;
         var gpu = string.IsNullOrWhiteSpace(report.GpuName) ? "unknown" : RedactSensitiveText(report.GpuName).Replace('"', '\'');
         return FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1} parallel_skip={report.ParallelSkipReason ?? "none"} lane_chunks={report.PluginLaneChunks}/{report.TotalChunks} drive={report.OutputDrive}");
+            $"[YMM4 Fast Video Encoder][Report] plugin={PluginVersion} ymm4={Ymm4Version} os={OsBuild} cpu={CpuCores} gpu=\"{gpu}\" writer={report.Writer} status={report.Status} res={report.Width}x{report.Height}@{report.Fps} frames={report.TotalFrames} cache={(report.UseItemRenderCache ? "on" : "off")} diff={(report.UseChunkDiffCache ? "on" : "off")} hits={report.CacheHits} skipped={report.SkippedFrames} chunk_hits={report.ChunkHits} chunk_misses={report.ChunkMisses} total_ms={report.TotalMs:F1} eff_fps={effectiveFps:F1} parallel_skip={report.ParallelSkipReason ?? "none"} lane_chunks={report.PluginLaneChunks}/{report.TotalChunks} sessions={report.EncoderSessions} session_skip={report.SessionSkipReason ?? "none"} drive={report.OutputDrive}");
     }
 
     internal static bool TryParseDsn(string? rawDsn, out ParsedDsn parsed)

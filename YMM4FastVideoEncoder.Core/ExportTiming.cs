@@ -29,6 +29,10 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
 
     public string? ParallelSkipReason { get; set; }
 
+    public int EncoderSessions { get; init; }
+
+    public string? SessionSkipReason { get; init; }
+
     public int PluginLaneChunks { get; private set; }
 
     public int TotalChunks { get; private set; }
@@ -91,7 +95,7 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         }
 
         var message = FormattableString.Invariant(
-            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} mux_audio_ms={Format(muxAudioSpan)} mux_video_ms={Format(muxVideoSpan)} mux_finalize_ms={Format(muxFinalizeSpan)} drive={OutputDrive} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
+            $"[YMM4 Fast Video Encoder][Timing] writer={writer} status={status} width={videoInfo.Width} height={videoInfo.Height} fps={videoInfo.FPS} render_ms={Format(renderSpan)} transfer_ms={Format(transferSpan)} encode_wait_ms={Format(encodeWaitSpan)} mux_ms={Format(muxSpan)} mux_audio_ms={Format(muxAudioSpan)} mux_video_ms={Format(muxVideoSpan)} mux_finalize_ms={Format(muxFinalizeSpan)} drive={OutputDrive} total_ms={Format(total)} parallel_skip={ParallelSkipReason ?? "none"} sessions={EncoderSessions} session_skip={SessionSkipReason ?? "none"} lane_chunks={PluginLaneChunks}/{TotalChunks}");
         Log.Default.Write(message);
 
         SentryReporter.ReportExportSummary(new SentryReporter.ExportReport(
@@ -122,7 +126,9 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
             ToRoundedMs(muxAudioSpan),
             ToRoundedMs(muxVideoSpan),
             ToRoundedMs(muxFinalizeSpan),
-            OutputDrive));
+            OutputDrive,
+            EncoderSessions,
+            SessionSkipReason));
     }
 
     private static string Format(TimeSpan? elapsed)

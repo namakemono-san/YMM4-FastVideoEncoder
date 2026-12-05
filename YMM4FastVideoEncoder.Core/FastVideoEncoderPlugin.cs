@@ -43,7 +43,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
     public IVideoFileWriter CreateVideoFileWriter(string path, VideoInfo videoInfo)
     {
         var fallback = FallbackWriters.Selected;
-        var canUseNative = CanUseBuiltInD3D12(path, videoInfo);
+        var canUseNative = CanUseBuiltInD3D12(path, videoInfo, out var sessionSkipReason);
         D3D12VideoEncoderSession.ProbeSummary encoderProbe = default;
         EncoderBackend? nativeBackend = null;
         GraphicsDevices? probeDevices = null;
@@ -63,6 +63,8 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 }
 
                 nativeBackend = SelectNativeBackend(videoInfo, d3d11DevicePtr, fallback, out encoderProbe);
+                if (nativeBackend is null)
+                    sessionSkipReason = "no_hw_encoder";
             }
 
             var gpuName = nativeBackend?.GpuName ?? encoderProbe.AdapterName ?? string.Empty;
@@ -75,19 +77,35 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             }
 
             SceneLocator.Result? cachedSceneProbe = null;
-            if (nativeBackend is not null && accessorsOk && videoInfo.Hz > 0)
+            if (nativeBackend is not null)
+            {
+                sessionSkipReason = !accessorsOk
+                    ? "accessor"
+                    : videoInfo.Hz <= 0
+                        ? "no_audio_rate"
+                        : null;
+            }
+
+            if (nativeBackend is not null && sessionSkipReason is null)
             {
                 try
                 {
                     cachedSceneProbe = SceneLocator.Probe(videoInfo);
-                    if (cachedSceneProbe.Value.Scene is { } scene)
+                    if (cachedSceneProbe.Value.Scene is not { } scene)
+                    {
+                        sessionSkipReason = "scene_not_found";
+                    }
+                    else
                     {
                         var (start, end) = ResolveEncodeRange(scene);
                         var basePlan = RenderScheduler.CreatePlan(scene, start, end, true);
                         var useCache = FastVideoEncoderSettings.Default.UseItemRenderCache;
                         var useChunkCache = FastVideoEncoderSettings.Default.UseChunkDiffCache;
-                        var (plannedSessions, multiChunks) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
+                        var (plannedSessions, multiChunks, planSkipReason) = RenderScheduler.CreateMultiSessionD3D12Plan(scene, basePlan, useChunkCache);
                         var sessionCount = Math.Min(plannedSessions, nativeBackend.SessionCap);
+                        sessionSkipReason = sessionCount >= 2
+                            ? null
+                            : planSkipReason ?? "session_cap";
                         var canUseSingleSessionChunkCache = useChunkCache
                             && multiChunks.Count >= 1
                             && end - start >= 30
@@ -95,7 +113,11 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                         if (sessionCount >= 2 || canUseSingleSessionChunkCache)
                         {
                             var multiBackend = nativeBackend;
-                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, gpuName, path);
+                            var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, gpuName, path)
+                            {
+                                EncoderSessions = sessionCount,
+                                SessionSkipReason = sessionSkipReason
+                            };
                             var multiWriter = new ParallelD3D12VideoFileWriter(
                                 path,
                                 videoInfo,
@@ -117,13 +139,19 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 }
                 catch (Exception ex)
                 {
+                    sessionSkipReason = "init_error";
                     Log.Default.Write($"{LogPrefix} Failed to initialize {nativeBackend.DisplayName} multi-session encoder, falling back to single session.", ex);
                     SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 ? "init_multi_mf" : "init_multi_d3d12", ex, videoInfo, gpuName);
                 }
             }
 
             var (innerWriter, backend) = CreateEncoderWriter(path, videoInfo, fallback, nativeBackend, gpuName);
-            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, gpuName, path);
+            var nativeWriter = backend is not EncoderBackend.FallbackPlugin;
+            var timing = new ExportTiming(backend.TimingWriterId, videoInfo, gpuName, path)
+            {
+                EncoderSessions = nativeWriter ? 1 : 0,
+                SessionSkipReason = nativeBackend is not null && !nativeWriter ? "encoder_init_error" : sessionSkipReason
+            };
 
             if (!innerWriter.SupportedStreams.HasFlag(VideoFileWriterSupportedStreams.Video) || !accessorsOk || videoInfo.Hz <= 0)
             {
@@ -181,25 +209,33 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         }
     }
 
-    internal static bool CanUseBuiltInD3D12(string path, VideoInfo videoInfo)
+    internal static bool CanUseBuiltInD3D12(string path, VideoInfo videoInfo, out string? skipReason)
     {
+        skipReason = FindBuiltInSkipReason(path, videoInfo);
+        return skipReason is null;
+    }
+
+    private static string? FindBuiltInSkipReason(string path, VideoInfo videoInfo)
+    {
+        if (!FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder)
+            return "builtin_off";
+        if (!RenderScheduler.HasEvenDimensions(videoInfo))
+            return "odd_dimensions";
+        if (!D3D12VideoEncoderSession.IsSupportedAacSampleRate(videoInfo.Hz))
+            return "audio_rate";
+
         var ext = Path.GetExtension(path);
-        if (!FastVideoEncoderSettings.Default.UseBuiltInD3D12Encoder
-            || !RenderScheduler.HasEvenDimensions(videoInfo)
-            || !D3D12VideoEncoderSession.IsSupportedAacSampleRate(videoInfo.Hz)
-            || (!string.IsNullOrEmpty(ext) && !string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase)))
-        {
-            return false;
-        }
+        if (!string.IsNullOrEmpty(ext) && !string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase))
+            return "extension";
 
         var audioBitrateKbps = D3D12VideoEncoderSession.ResolveAudioBitrateKbps();
         if (D3D12VideoEncoderSession.NeedsFfmpegAac(videoInfo.Hz, audioBitrateKbps)
             && !FfmpegAacAudioBridge.TryFindFfmpegExe(out _))
         {
-            return false;
+            return "ffmpeg_missing";
         }
 
-        return true;
+        return null;
     }
 
     private static EncoderBackend? SelectNativeBackend(
