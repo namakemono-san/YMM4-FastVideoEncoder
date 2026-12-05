@@ -57,6 +57,7 @@ internal static partial class SentryReporter
     private const int MaxErrorEventsPerProcess = 5;
     private const int MaxSummaryEventsPerProcess = 1;
     private const int MinSummaryFrames = 300;
+    private const int MaxMeasurements = 10;
 
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(3) };
     private static readonly Lazy<ParsedDsn?> ConfiguredDsn = new(ResolveDsn);
@@ -111,42 +112,45 @@ internal static partial class SentryReporter
         tags["output_drive"] = report.OutputDrive;
         tags["session_skip"] = report.SessionSkipReason ?? "none";
 
-        var measurements = new Dictionary<string, Dictionary<string, object>>
+        // Sentry keeps at most MaxMeasurements custom measurements per transaction and drops the rest
+        // (it kept the first ten in name order). The most useful numbers go there; every number is
+        // also sent as trace data so nothing is lost.
+        var numbers = new List<(string Name, double? Value, string Unit)>
         {
-            ["total_ms"] = CreateMeasurement(Math.Round(report.TotalMs, 3), "millisecond"),
-            ["effective_fps"] = CreateMeasurement(Math.Round(effectiveFps, 2), "none"),
-            ["total_frames"] = CreateMeasurement(report.TotalFrames, "none"),
-            ["skipped_frames"] = CreateMeasurement(report.SkippedFrames, "none"),
-            ["cache_hits"] = CreateMeasurement(report.CacheHits, "none"),
-            ["chunk_hits"] = CreateMeasurement(report.ChunkHits, "none"),
-            ["plugin_lane_chunks"] = CreateMeasurement(report.PluginLaneChunks, "none"),
-            ["total_chunks"] = CreateMeasurement(report.TotalChunks, "none"),
-            ["encoder_sessions"] = CreateMeasurement(report.EncoderSessions, "none")
+            ("total_ms", Math.Round(report.TotalMs, 3), "millisecond"),
+            ("effective_fps", Math.Round(effectiveFps, 2), "none"),
+            ("total_frames", report.TotalFrames, "none"),
+            ("skipped_frames", report.SkippedFrames, "none"),
+            ("render_ms", report.RenderMs, "millisecond"),
+            ("transfer_ms", report.TransferMs, "millisecond"),
+            ("encode_wait_ms", report.EncodeWaitMs, "millisecond"),
+            ("gpu_encode_wait_ms", report.GpuEncodeWaitMs, "millisecond"),
+            ("mux_ms", report.MuxMs, "millisecond"),
+            ("chunk_hits", report.ChunkHits, "none"),
+            ("cache_hits", report.CacheHits, "none"),
+            ("chunk_misses", report.ChunkMisses, "none"),
+            ("plugin_lane_chunks", report.PluginLaneChunks, "none"),
+            ("total_chunks", report.TotalChunks, "none"),
+            ("encoder_sessions", report.EncoderSessions, "none"),
+            ("mux_audio_ms", report.MuxAudioMs, "millisecond"),
+            ("mux_video_ms", report.MuxVideoMs, "millisecond"),
+            ("mux_finalize_ms", report.MuxFinalizeMs, "millisecond"),
+            ("gpu_render_wait_ms", report.GpuRenderWaitMs, "millisecond"),
+            ("gpu_convert_wait_ms", report.GpuConvertWaitMs, "millisecond"),
+            ("readback_wait_ms", report.ReadbackWaitMs, "millisecond"),
+            ("packet_callback_ms", report.PacketCallbackMs, "millisecond")
         };
-        if (report.RenderMs is { } renderMs)
-            measurements["render_ms"] = CreateMeasurement(renderMs, "millisecond");
-        if (report.TransferMs is { } transferMs)
-            measurements["transfer_ms"] = CreateMeasurement(transferMs, "millisecond");
-        if (report.EncodeWaitMs is { } encodeWaitMs)
-            measurements["encode_wait_ms"] = CreateMeasurement(encodeWaitMs, "millisecond");
-        if (report.MuxMs is { } muxMs)
-            measurements["mux_ms"] = CreateMeasurement(muxMs, "millisecond");
-        if (report.MuxAudioMs is { } muxAudioMs)
-            measurements["mux_audio_ms"] = CreateMeasurement(muxAudioMs, "millisecond");
-        if (report.MuxVideoMs is { } muxVideoMs)
-            measurements["mux_video_ms"] = CreateMeasurement(muxVideoMs, "millisecond");
-        if (report.MuxFinalizeMs is { } muxFinalizeMs)
-            measurements["mux_finalize_ms"] = CreateMeasurement(muxFinalizeMs, "millisecond");
-        if (report.GpuRenderWaitMs is { } gpuRenderWaitMs)
-            measurements["gpu_render_wait_ms"] = CreateMeasurement(gpuRenderWaitMs, "millisecond");
-        if (report.GpuConvertWaitMs is { } gpuConvertWaitMs)
-            measurements["gpu_convert_wait_ms"] = CreateMeasurement(gpuConvertWaitMs, "millisecond");
-        if (report.GpuEncodeWaitMs is { } gpuEncodeWaitMs)
-            measurements["gpu_encode_wait_ms"] = CreateMeasurement(gpuEncodeWaitMs, "millisecond");
-        if (report.ReadbackWaitMs is { } readbackWaitMs)
-            measurements["readback_wait_ms"] = CreateMeasurement(readbackWaitMs, "millisecond");
-        if (report.PacketCallbackMs is { } packetCallbackMs)
-            measurements["packet_callback_ms"] = CreateMeasurement(packetCallbackMs, "millisecond");
+        var measurements = new Dictionary<string, Dictionary<string, object>>();
+        var traceData = new Dictionary<string, object?>();
+        foreach (var (name, value, unit) in numbers)
+        {
+            if (value is not { } number)
+                continue;
+
+            traceData[name] = number;
+            if (measurements.Count < MaxMeasurements)
+                measurements[name] = CreateMeasurement(number, unit);
+        }
 
         var exportContext = new Dictionary<string, object?>
         {
@@ -185,7 +189,7 @@ internal static partial class SentryReporter
         };
 
         var traceStatus = report.Status.Contains("error", StringComparison.OrdinalIgnoreCase) ? "internal_error" : "ok";
-        EnqueueRawEnvelope(dsn, () => BuildTransactionEnvelope(dsn, $"export.{report.Writer}", report.TotalMs, traceStatus, tags, measurements, exportContext));
+        EnqueueRawEnvelope(dsn, () => BuildTransactionEnvelope(dsn, $"export.{report.Writer}", report.TotalMs, traceStatus, tags, measurements, traceData, exportContext));
     }
 
     public static void ReportProbeFailure(D3D12VideoEncoderSession.ProbeSummary probe, VideoInfo videoInfo, MediaFoundationH264Probe.Summary? mfProbe = null)
@@ -395,6 +399,7 @@ internal static partial class SentryReporter
         string traceStatus,
         Dictionary<string, string> tags,
         Dictionary<string, Dictionary<string, object>> measurements,
+        Dictionary<string, object?> traceData,
         Dictionary<string, object?> exportContext)
     {
         var eventId = Guid.NewGuid().ToString("N");
@@ -427,7 +432,8 @@ internal static partial class SentryReporter
                     ["trace_id"] = traceId,
                     ["span_id"] = spanId,
                     ["op"] = "video.export",
-                    ["status"] = traceStatus
+                    ["status"] = traceStatus,
+                    ["data"] = traceData
                 },
                 ["export"] = exportContext
             }

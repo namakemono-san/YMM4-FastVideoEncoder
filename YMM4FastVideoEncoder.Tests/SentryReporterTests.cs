@@ -54,6 +54,7 @@ public class SentryReporterTests
             {
                 ["total_ms"] = new() { ["value"] = 19412.5, ["unit"] = "millisecond" }
             },
+            new Dictionary<string, object?> { ["readback_wait_ms"] = 510.5 },
             new Dictionary<string, object?> { ["total_frames"] = 13188 });
 
         var txLines = Encoding.UTF8.GetString(txEnvelope).Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -64,7 +65,9 @@ public class SentryReporterTests
         var txRoot = txPayload.RootElement;
         Assert.Equal("transaction", txRoot.GetProperty("type").GetString());
         Assert.False(txRoot.TryGetProperty("server_name", out _));
-        Assert.Equal("video.export", txRoot.GetProperty("contexts").GetProperty("trace").GetProperty("op").GetString());
+        var traceContext = txRoot.GetProperty("contexts").GetProperty("trace");
+        Assert.Equal("video.export", traceContext.GetProperty("op").GetString());
+        Assert.Equal(510.5, traceContext.GetProperty("data").GetProperty("readback_wait_ms").GetDouble());
         Assert.Equal(19412.5, txRoot.GetProperty("measurements").GetProperty("total_ms").GetProperty("value").GetDouble());
     }
 }
