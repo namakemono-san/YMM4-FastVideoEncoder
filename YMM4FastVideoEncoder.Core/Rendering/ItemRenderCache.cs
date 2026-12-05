@@ -189,8 +189,7 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         var supported = item switch
         {
             ImageItem => true,
-            TextItem => true,
-            VoiceItem => true,
+            TextItem or VoiceItem => !HasTimedTextReveal(item),
             ShapeItem shape => shape.ShapeParameter is GeometryShapeParameterBase geometry
                 && (geometry is not Animatable shapeAnimatable || HasOnlyDeterministicBrushes(shapeAnimatable)),
             TachieItem => YmmAccessors.TryGetTachieStateHash(source, out _),
@@ -209,6 +208,29 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
 
         return true;
     }
+
+    // Text revealed or hidden over time (display/hide interval, control tags) changes
+    // every frame without changing the draw description, so it must not be cached.
+    public static bool HasTimedTextReveal(IVideoItem item) => item switch
+    {
+        TextItem text => text.DisplayInterval > 0 || text.HideInterval > 0 || HasControlTag(text.Text),
+        VoiceItem { JimakuVisibility: JimakuVisibility.Custom } voice
+            => voice.DisplayInterval > 0 || voice.HideInterval > 0 || HasControlTag(voice.Serif),
+        VoiceItem voice => voice.Character is not { } character
+            || character.DisplayInterval > 0 || character.HideInterval > 0 || HasControlTag(voice.Serif),
+        _ => false
+    };
+
+    public static Animation[] GetTextLayoutAnimations(IVideoItem item) => item switch
+    {
+        TextItem text => [text.FontSize, text.LineHeight2, text.LetterSpacing2, text.MaxWidth],
+        VoiceItem { JimakuVisibility: JimakuVisibility.Custom } voice => [voice.FontSize, voice.LineHeight2, voice.LetterSpacing2, voice.MaxWidth],
+        VoiceItem { Character: { } character } => [character.FontSize, character.LineHeight2, character.LetterSpacing2, character.MaxWidth],
+        _ => []
+    };
+
+    private static bool HasControlTag(string? text)
+        => !string.IsNullOrEmpty(text) && text.Contains('<');
 
     public void Dispose()
     {
@@ -414,6 +436,9 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
 
             if (_item is ShapeItem { ShapeParameter: GeometryShapeParameterBase shapeParam })
                 hash.Add(shapeParam.ToParameterHashCode(frame, length, fps).ToHashCode());
+
+            foreach (var animation in GetTextLayoutAnimations(_item))
+                hash.Add(animation.GetValue(frame, length, fps));
 
             foreach (var effect in _item.VideoEffects)
             {

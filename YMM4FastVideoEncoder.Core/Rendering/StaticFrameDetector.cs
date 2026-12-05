@@ -115,16 +115,9 @@ internal sealed class StaticFrameDetector
             case ImageItem:
                 return true;
 
-            case TextItem text:
-                if (text.DisplayInterval > 0 || text.HideInterval > 0 || HasControlTag(text.Text))
-                    return false;
-                return IsAnimationEqual(text.FontSize, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(text.LineHeight2, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(text.LetterSpacing2, prevItemFrame, currItemFrame, itemLength, _fps)
-                    && IsAnimationEqual(text.MaxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
-
-            case VoiceItem voice:
-                return IsVoiceJimakuStaticBetween(voice, voice.Character, prevItemFrame, currItemFrame, itemLength);
+            case TextItem or VoiceItem:
+                return !ItemRenderCache.HasTimedTextReveal(item)
+                    && ItemRenderCache.GetTextLayoutAnimations(item).All(animation => IsAnimationEqual(animation, prevItemFrame, currItemFrame, itemLength, _fps));
 
             case ShapeItem shape:
                 if (shape.ShapeParameter is not GeometryShapeParameterBase geometry)
@@ -146,27 +139,6 @@ internal sealed class StaticFrameDetector
             default:
                 return false;
         }
-    }
-
-    private bool IsVoiceJimakuStaticBetween(VoiceItem voice, Character? character, int prevItemFrame, int currItemFrame, int itemLength)
-    {
-        var useCharacter = voice.JimakuVisibility != JimakuVisibility.Custom;
-        if (useCharacter && character is null)
-            return false;
-
-        var displayInterval = useCharacter ? character!.DisplayInterval : voice.DisplayInterval;
-        var hideInterval = useCharacter ? character!.HideInterval : voice.HideInterval;
-        if (displayInterval > 0 || hideInterval > 0 || HasControlTag(voice.Serif))
-            return false;
-
-        var fontSize = useCharacter ? character!.FontSize : voice.FontSize;
-        var lineHeight = useCharacter ? character!.LineHeight2 : voice.LineHeight2;
-        var letterSpacing = useCharacter ? character!.LetterSpacing2 : voice.LetterSpacing2;
-        var maxWidth = useCharacter ? character!.MaxWidth : voice.MaxWidth;
-        return IsAnimationEqual(fontSize, prevItemFrame, currItemFrame, itemLength, _fps)
-            && IsAnimationEqual(lineHeight, prevItemFrame, currItemFrame, itemLength, _fps)
-            && IsAnimationEqual(letterSpacing, prevItemFrame, currItemFrame, itemLength, _fps)
-            && IsAnimationEqual(maxWidth, prevItemFrame, currItemFrame, itemLength, _fps);
     }
 
     private bool IsFaceItemStaticBetween(IItem faceItem, int prevFrame, int currFrame)
@@ -224,9 +196,6 @@ internal sealed class StaticFrameDetector
 
     private static bool IsLayerVisible(Timeline timeline, int layer)
         => layer < 0 || timeline.LayerSettings.IsVisibles[layer];
-
-    private static bool HasControlTag(string? text)
-        => !string.IsNullOrEmpty(text) && text.Contains('<');
 
     private static bool IsFadeStatic(double fadeIn, double fadeOut, int prevFrame, int currFrame, int itemLength, int fps)
     {

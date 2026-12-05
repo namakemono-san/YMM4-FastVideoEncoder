@@ -74,13 +74,16 @@ public class RenderSchedulerTests
     }
 
     [Fact]
-    public void CreateFixedChunks_KeepsLeadingBoundariesStableWhenTailExtends()
+    public void CreateFixedChunks_KeepsLeadingBoundariesStableAndAvoidsSingleFrameChunks()
     {
         var shorter = RenderScheduler.CreateFixedChunks(0, 300, 120, []);
         var longer = RenderScheduler.CreateFixedChunks(0, 350, 120, []);
 
         Assert.Equal([(0, 120), (120, 240), (240, 300)], shorter);
         Assert.Equal([(0, 120), (120, 240), (240, 350)], longer);
+
+        Assert.Equal([(0, 120), (120, 239), (239, 241)], RenderScheduler.CreateFixedChunks(0, 241, 120, []));
+        Assert.Equal([(0, 100), (100, 200), (200, 299)], RenderScheduler.CreateFixedChunks(0, 299, 120, [100, 101, 200, 298]));
     }
 
     [Fact]

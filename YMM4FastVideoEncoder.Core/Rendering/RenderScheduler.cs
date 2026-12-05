@@ -153,6 +153,11 @@ internal static class RenderScheduler
             : (1, [(plan.Start, plan.End)]);
     }
 
+    // Each chunk is encoded as an IDR-led stream, possibly on a different encoder session.
+    // A 1-frame chunk is a lone IDR, and two IDRs in a row from separate sessions can carry the
+    // same idr_pic_id (the MF encoder picks its own), so chunks are kept at 2 frames or more.
+    private const int MinFixedChunkFrames = 2;
+
     public static List<(int Start, int End)> CreateFixedChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkFrames);
@@ -161,7 +166,7 @@ internal static class RenderScheduler
         var cursor = start;
         foreach (var boundary in boundaries)
         {
-            if (boundary <= cursor || boundary >= end)
+            if (boundary - cursor < MinFixedChunkFrames || end - boundary < MinFixedChunkFrames)
                 continue;
 
             segments.Add((cursor, boundary));
@@ -174,10 +179,19 @@ internal static class RenderScheduler
         var chunks = new List<(int Start, int End)>();
         foreach (var (segStart, segEnd) in segments)
         {
+            var firstChunk = chunks.Count;
             for (var from = segStart; from < segEnd; from += chunkFrames)
             {
                 var to = Math.Min(segEnd, from + chunkFrames);
                 chunks.Add((from, to));
+            }
+
+            var last = chunks.Count - 1;
+            if (last > firstChunk && chunks[last].End - chunks[last].Start < MinFixedChunkFrames && chunkFrames > MinFixedChunkFrames)
+            {
+                var shift = MinFixedChunkFrames - (chunks[last].End - chunks[last].Start);
+                chunks[last - 1] = (chunks[last - 1].Start, chunks[last - 1].End - shift);
+                chunks[last] = (chunks[last].Start - shift, chunks[last].End);
             }
         }
 

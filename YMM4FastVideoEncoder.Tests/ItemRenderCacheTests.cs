@@ -3,6 +3,7 @@ using YukkuriMovieMaker.Commons;
 using YukkuriMovieMaker.Exo;
 using YukkuriMovieMaker.Player.Video;
 using YukkuriMovieMaker.Plugin.Effects;
+using YukkuriMovieMaker.Project;
 using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Tests;
@@ -26,7 +27,7 @@ public class ItemRenderCacheTests
     }
 
     [Fact]
-    public void IsCacheableItem_ExcludesVideoClippingZOrderParentAndExternalEffects()
+    public void IsCacheableItem_ExcludesVideoClippingZOrderParentExternalEffectsAndTimedText()
     {
         var source = new DummySource();
 
@@ -49,5 +50,11 @@ public class ItemRenderCacheTests
         var withDisabledExternal = new ImageItem();
         withDisabledExternal.VideoEffects = withDisabledExternal.VideoEffects.Add(new ExternalVideoEffect { IsEnabled = false });
         Assert.True(ItemRenderCache.IsCacheableItem(withDisabledExternal, source, 0));
+
+        Assert.True(ItemRenderCache.IsCacheableItem(new TextItem { Text = "字幕" }, source, 0));
+        Assert.False(ItemRenderCache.IsCacheableItem(new TextItem { Text = "文字送り", DisplayInterval = 0.1 }, source, 0));
+        Assert.False(ItemRenderCache.IsCacheableItem(new TextItem { Text = "<c#FF0000>タグ" }, source, 0));
+        Assert.True(ItemRenderCache.IsCacheableItem(new VoiceItem { Serif = "字幕", JimakuVisibility = JimakuVisibility.Visible, Character = new Character() }, source, 0));
+        Assert.False(ItemRenderCache.IsCacheableItem(new VoiceItem { Serif = "字幕", JimakuVisibility = JimakuVisibility.Visible, Character = new Character { DisplayInterval = 0.1 } }, source, 0));
     }
 }
