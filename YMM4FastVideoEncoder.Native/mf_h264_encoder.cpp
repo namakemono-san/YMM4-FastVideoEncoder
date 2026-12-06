@@ -1029,6 +1029,9 @@ namespace fve
 
     HRESULT mf_h264_encoder::acquire_surface(uint32_t& index, std::wstring& error_out)
     {
+        if (const HRESULT hr = poll_events(error_out); FAILED(hr))
+            return hr;
+
         for (uint32_t i = 0; i < surfaces_.size(); ++i)
         {
             if (surfaces_[i].last_submission <= completed_)
@@ -1038,19 +1041,27 @@ namespace fve
             }
         }
 
+        const ULONGLONG deadline = GetTickCount64() + k_event_timeout_ms;
         while (surfaces_.size() >= k_max_surfaces)
         {
-            if (need_input_ > 0)
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline)
             {
-                error_out = L"Hardware H.264 encoder MFT holds too many input surfaces";
-                return E_FAIL;
+                error_out = need_input_ > 0
+                    ? L"Hardware H.264 encoder MFT holds too many input surfaces"
+                    : L"Timed out waiting for the hardware H.264 encoder MFT to release an input surface";
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
             }
+
             bool got = false;
-            if (const HRESULT hr = next_event(k_event_timeout_ms, got, error_out); FAILED(hr))
+            const DWORD remaining = static_cast<DWORD>(deadline - now);
+            if (const HRESULT hr = next_event(remaining, got, error_out); FAILED(hr))
                 return hr;
             if (!got)
             {
-                error_out = L"Timed out waiting for the hardware H.264 encoder MFT to release an input surface";
+                error_out = need_input_ > 0
+                    ? L"Hardware H.264 encoder MFT holds too many input surfaces"
+                    : L"Timed out waiting for the hardware H.264 encoder MFT to release an input surface";
                 return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
             }
             for (uint32_t i = 0; i < surfaces_.size(); ++i)

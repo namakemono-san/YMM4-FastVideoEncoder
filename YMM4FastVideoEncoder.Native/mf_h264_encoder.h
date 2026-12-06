@@ -104,7 +104,7 @@ namespace fve
     class mf_h264_encoder final : public video_encoder
     {
     public:
-        static constexpr uint32_t k_max_surfaces = 16;
+        static constexpr uint32_t k_max_surfaces = 32;
         static constexpr DWORD k_event_timeout_ms = 10000;
         static constexpr DWORD k_restart_timeout_ms = 300;
 
