@@ -10,6 +10,7 @@ internal readonly record struct EncodedVideoPacket(ulong FrameIndex, bool IsIdr,
 internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
 {
     private readonly Action<EncodedVideoPacket> _onPacket;
+    private readonly string _backendLabel;
     private GCHandle _selfHandle;
     private nint _handle;
     private Exception? _callbackError;
@@ -24,6 +25,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     private D3D12PacketEncoderSession(Action<EncodedVideoPacket> onPacket, VideoInfo videoInfo, nint device, EncoderBackend backend)
     {
         _onPacket = onPacket;
+        _backendLabel = backend.ShortName;
         _selfHandle = GCHandle.Alloc(this);
         try
         {
@@ -108,14 +110,14 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveBeginChunk(_handle, startFrameIndex, idrPicId);
-        ThrowIfFailed(hr, "D3D12 begin chunk");
+        ThrowIfFailed(hr, "begin chunk");
     }
 
     public void EncodeGpuTexture(ID3D11Texture2D texture, bool reusePreviousInput)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12 frame encode");
+        ThrowIfFailed(hr, "frame encode");
         ThrowIfCallbackFailed();
     }
 
@@ -123,7 +125,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
-        ThrowIfFailed(hr, "D3D12 duplicate frame encode");
+        ThrowIfFailed(hr, "duplicate frame encode");
         ThrowIfCallbackFailed();
     }
 
@@ -131,7 +133,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12 buffer encode");
+        ThrowIfFailed(hr, "buffer encode");
         ThrowIfCallbackFailed();
     }
 
@@ -141,7 +143,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
             return;
 
         var hr = NativeEncoderInterop.FveFlushChunk(_handle);
-        ThrowIfFailed(hr, "D3D12 flush chunk");
+        ThrowIfFailed(hr, "flush chunk");
         ThrowIfCallbackFailed();
     }
 
@@ -202,10 +204,10 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
     {
         var error = Interlocked.Exchange(ref _callbackError, null);
         if (error is not null)
-            throw new InvalidOperationException("D3D12 packet callback failed.", error);
+            throw new InvalidOperationException($"{_backendLabel} packet callback failed.", error);
     }
 
-    private static void ThrowIfFailed(int hr, string operation)
+    private void ThrowIfFailed(int hr, string operation)
     {
         if (hr >= 0)
             return;
@@ -213,8 +215,8 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
         var detail = NativeEncoderInterop.GetLastErrorMessage();
         throw new InvalidOperationException(
             string.IsNullOrEmpty(detail)
-                ? $"{operation} failed (0x{hr:X8})"
-                : $"{operation} failed: {detail}");
+                ? $"{_backendLabel} {operation} failed (0x{hr:X8})"
+                : $"{_backendLabel} {operation} failed: {detail}");
     }
 }
 

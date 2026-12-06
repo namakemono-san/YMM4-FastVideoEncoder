@@ -207,21 +207,21 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, texture.NativePointer, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12 frame encode");
+        ThrowIfVideoFailed(hr, "frame encode");
     }
 
     public void EncodeDuplicateFrame()
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeD3D11Texture(_handle, 0, 1);
-        ThrowIfFailed(hr, "D3D12 duplicate frame encode");
+        ThrowIfVideoFailed(hr, "duplicate frame encode");
     }
 
     public void EncodeBgraBuffer(byte[] bgraPixels, int stride, bool reusePreviousInput)
     {
         ThrowIfDisposed();
         var hr = NativeEncoderInterop.FveEncodeBgraBuffer(_handle, bgraPixels, (uint)stride, reusePreviousInput ? 1 : 0);
-        ThrowIfFailed(hr, "D3D12 buffer encode");
+        ThrowIfVideoFailed(hr, "buffer encode");
     }
 
     public void WriteAudio(float[] samples)
@@ -305,6 +305,14 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 
     private void ThrowIfDisposed()
         => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private void ThrowIfVideoFailed(int hr, string operation)
+    {
+        if (hr >= 0)
+            return;
+
+        ThrowIfFailed(hr, $"{Backend.ShortName} {operation}");
+    }
 
     private static void ThrowIfFailed(int hr, string operation)
     {

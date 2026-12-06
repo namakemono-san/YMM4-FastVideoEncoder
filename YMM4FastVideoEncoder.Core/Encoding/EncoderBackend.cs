@@ -17,6 +17,13 @@ internal closed record EncoderBackend
         FallbackPlugin fallback => fallback.Plugin.Name
     };
 
+    public string ShortName => this switch
+    {
+        D3D12H264 => "D3D12",
+        MediaFoundationH264 => "MF H.264",
+        FallbackPlugin fallback => fallback.Plugin.Name
+    };
+
     public string TimingWriterId => this switch
     {
         D3D12H264 => "YMM4FastVideoEncoder.D3D12H264",
