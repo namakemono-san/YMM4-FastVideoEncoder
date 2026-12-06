@@ -54,8 +54,6 @@ struct fve_mf_probe_result
     wchar_t encoder_name[128];
 };
 
-// Time the calling thread spent blocked on each pipeline stage, in microseconds.
-// The stages are waited in pipeline order, so a long render wait is not counted again as an encode wait.
 struct fve_encoder_wait_stats
 {
     uint64_t render_wait_us;

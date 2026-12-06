@@ -4,10 +4,6 @@ using Vortice.DXGI;
 
 namespace YMM4FastVideoEncoder.Core.Telemetry;
 
-/// <summary>
-/// The PC details that change export speed beyond the GPU name: CPU model, memory, GPU driver and VRAM.
-/// Model names and versions only; nothing that identifies the user.
-/// </summary>
 internal sealed record HardwareProfile(string CpuName, double RamGb, string GpuDriver, double GpuVramGb)
 {
     private static readonly Lazy<string> Cpu = new(ReadCpuName);
@@ -67,7 +63,6 @@ internal sealed record HardwareProfile(string CpuName, double RamGb, string GpuD
         return ("unknown", 0);
     }
 
-    // The UMD version packs four 16-bit parts, e.g. 32.0.15.6636 (shown by NVIDIA as 566.36).
     private static string FormatDriverVersion(long version) => string.Join('.',
         ((version >> 48) & 0xFFFF).ToString(CultureInfo.InvariantCulture),
         ((version >> 32) & 0xFFFF).ToString(CultureInfo.InvariantCulture),

@@ -6,8 +6,6 @@ using System.Text.Json;
 
 namespace YMM4FastVideoEncoder.Core.Telemetry;
 
-// Export stats also go to the developer's own server as plain JSON, because Sentry deletes them
-// after its retention period and long-term comparisons need them kept.
 internal static partial class SentryReporter
 {
     internal const int StatsSchemaVersion = 1;
@@ -68,7 +66,6 @@ internal static partial class SentryReporter
         if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value.Trim(), UriKind.Absolute, out var parsed))
             return false;
 
-        // Plain http only for a local test server; anything sent over the internet must be https.
         if (parsed.Scheme != Uri.UriSchemeHttps && !(parsed.Scheme == Uri.UriSchemeHttp && parsed.IsLoopback))
             return false;
 

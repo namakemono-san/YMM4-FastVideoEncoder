@@ -72,7 +72,6 @@ internal sealed class ExportTiming(string writer, VideoInfo videoInfo, string gp
         }
     }
 
-    /// <summary>Adds one encoder session's blocked time, which is the part of <see cref="Stage.Transfer"/> spent waiting on the GPU.</summary>
     public void AddEncoderWaits(NativeEncoderInterop.FveEncoderWaitStats stats)
     {
         lock (_gate)

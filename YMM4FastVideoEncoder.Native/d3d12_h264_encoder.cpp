@@ -1884,8 +1884,6 @@ namespace fve
         auto& slot = slots_[slot_idx];
         slot.pending_encode = false;
 
-        // Wait for each stage in pipeline order so the blocked time is split by stage:
-        // D3D11 (YMM4 drawing and the copy into the shared texture), video processor, encoder.
         HRESULT hr = wait_fence(dx12_shared_fence_.Get(), shared_event_, slot.shared_fence_value, error_out, &wait_ticks_.render);
         if (FAILED(hr))
             return hr;

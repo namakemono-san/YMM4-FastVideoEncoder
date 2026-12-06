@@ -209,8 +209,6 @@ internal sealed class ItemRenderCache(int frameWidth, int frameHeight) : IDispos
         return true;
     }
 
-    // Text revealed or hidden over time (display/hide interval, control tags) changes
-    // every frame without changing the draw description, so it must not be cached.
     public static bool HasTimedTextReveal(IVideoItem item) => item switch
     {
         TextItem text => text.DisplayInterval > 0 || text.HideInterval > 0 || HasControlTag(text.Text),

@@ -124,9 +124,6 @@ internal static partial class SentryReporter
             tags["gpu_driver"] = hardware.GpuDriver;
         }
 
-        // Sentry keeps at most MaxMeasurements custom measurements per transaction and drops the rest
-        // (it kept the first ten in name order). The most useful numbers go there; every number is
-        // also sent as trace data so nothing is lost.
         var numbers = new List<(string Name, double? Value, string Unit)>
         {
             ("total_ms", Math.Round(report.TotalMs, 3), "millisecond"),
@@ -612,8 +609,6 @@ internal static partial class SentryReporter
         }));
     }
 
-    // Keeps every unfinished send, not just the newest, so Flush at exit waits for both the Sentry
-    // event and the stats post of the same export.
     private static void TrackSend(Task task)
     {
         lock (SendLock)

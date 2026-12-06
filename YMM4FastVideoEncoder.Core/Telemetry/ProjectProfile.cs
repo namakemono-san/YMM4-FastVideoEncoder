@@ -7,10 +7,6 @@ using YukkuriMovieMaker.Project.Items;
 
 namespace YMM4FastVideoEncoder.Core.Telemetry;
 
-/// <summary>
-/// What the exported range is made of, as counts only (no names, text or paths), so export speed can be
-/// compared between projects: the same PC can be fast on a tachie-only video and slow on a video-heavy one.
-/// </summary>
 internal sealed record ProjectProfile(
     int Items,
     int VideoItems,
@@ -147,7 +143,6 @@ internal sealed record ProjectProfile(
         deltas[end] = deltas.GetValueOrDefault(end) - 1;
     }
 
-    /// <summary>Returns the peak overlap and the number of frames covered by at least one span.</summary>
     private static (int Max, int CoveredFrames) Sweep(SortedDictionary<int, int> deltas)
     {
         int current = 0, max = 0, covered = 0, previous = 0;

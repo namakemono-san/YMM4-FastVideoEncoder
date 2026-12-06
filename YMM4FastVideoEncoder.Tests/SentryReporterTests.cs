@@ -70,7 +70,6 @@ public class SentryReporterTests
         Assert.Equal(510.5, traceContext.GetProperty("data").GetProperty("readback_wait_ms").GetDouble());
         Assert.Equal(19412.5, txRoot.GetProperty("measurements").GetProperty("total_ms").GetProperty("value").GetDouble());
 
-        // The stats server reads this shape; changing it needs a new schema number.
         Assert.True(SentryReporter.TryParseStatsUrl("https://stats.example.com/v1/exports", out _));
         Assert.True(SentryReporter.TryParseStatsUrl("http://127.0.0.1:8080/v1/exports", out _));
         Assert.False(SentryReporter.TryParseStatsUrl("http://stats.example.com/v1/exports", out _));

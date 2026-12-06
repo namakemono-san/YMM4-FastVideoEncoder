@@ -447,8 +447,6 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
     {
         if (_fallbackSource is null)
         {
-            // Workers are stopped by now; free their encoder sessions so the fallback
-            // encoder does not exceed the hardware session cap (MF backend).
             DisposeSessions();
             _fallbackDevices = new GraphicsDevices();
             _fallbackContext = _fallbackDevices.CreateContext();

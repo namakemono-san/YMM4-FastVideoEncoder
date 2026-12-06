@@ -156,9 +156,6 @@ internal static class RenderScheduler
             => new(1, chunked ?? [(plan.Start, plan.End)], reason);
     }
 
-    // Each chunk is encoded as an IDR-led stream, possibly on a different encoder session.
-    // A 1-frame chunk is a lone IDR, and two IDRs in a row from separate sessions can carry the
-    // same idr_pic_id (the MF encoder picks its own), so chunks are kept at 2 frames or more.
     private const int MinFixedChunkFrames = 2;
 
     public static List<(int Start, int End)> CreateFixedChunks(int start, int end, int chunkFrames, IReadOnlyList<int> boundaries)
