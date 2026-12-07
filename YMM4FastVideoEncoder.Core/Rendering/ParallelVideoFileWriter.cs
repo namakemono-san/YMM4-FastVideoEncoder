@@ -511,8 +511,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
 
         var renderStart = Stopwatch.GetTimestamp();
         _fallbackSource.Update(_scene.Timeline.VideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-        _fallbackCache?.Attach(_fallbackSource);
         RenderScheduler.Draw(outputContext.DeviceContext, _fallbackTarget!, _fallbackSource, _origin);
+        _fallbackCache?.Attach(_fallbackSource);
         _timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(renderStart));
 
         if (_innerWriter is IVideoFileWriter3 { IsGpuFrameSupported: true } gpuWriter)
@@ -596,8 +596,8 @@ internal sealed class ParallelVideoFileWriter : IVideoFileWriter
                     {
                         var renderStart = Stopwatch.GetTimestamp();
                         ownedSource.Update(videoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-                        cache?.Attach(ownedSource);
                         RenderScheduler.Draw(deviceContext, target, ownedSource, _origin);
+                        cache?.Attach(ownedSource);
                         localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
                     }
                     else

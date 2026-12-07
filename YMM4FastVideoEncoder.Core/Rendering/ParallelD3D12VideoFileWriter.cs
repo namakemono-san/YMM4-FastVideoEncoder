@@ -471,8 +471,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
         var absoluteFrame = _startFrame + frameOffset;
         var renderStart = Stopwatch.GetTimestamp();
         _fallbackSource.Update(_scene.Timeline.VideoInfo.GetTimeFrom(absoluteFrame), TimelineSourceUsage.Exporting);
-        _fallbackCache?.Attach(_fallbackSource);
         RenderScheduler.Draw(_fallbackContext!.DeviceContext, _fallbackTarget!, _fallbackSource, _origin);
+        _fallbackCache?.Attach(_fallbackSource);
         _timing.Add(ExportTiming.Stage.Render, Stopwatch.GetElapsedTime(renderStart));
 
         var encodeStart = Stopwatch.GetTimestamp();
@@ -594,8 +594,8 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                             {
                                 var renderStart = Stopwatch.GetTimestamp();
                                 ownedSource.Update(timelineVideoInfo.GetTimeFrom(frame), TimelineSourceUsage.Exporting);
-                                cache?.Attach(ownedSource);
                                 RenderScheduler.Draw(deviceContext, target!, ownedSource, _origin);
+                                cache?.Attach(ownedSource);
                                 localRenderTicks += Stopwatch.GetTimestamp() - renderStart;
 
                                 var encodeStart = Stopwatch.GetTimestamp();
