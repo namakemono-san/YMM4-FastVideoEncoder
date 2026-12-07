@@ -76,11 +76,14 @@ public class SentryReporterTests
         using var stats = JsonDocument.Parse(SentryReporter.BuildStatsBody(
             new Dictionary<string, string> { ["gpu_name"] = "NVIDIA GeForce RTX 3060 Ti" },
             new Dictionary<string, object?> { ["total_ms"] = 19412.5, ["total_frames"] = 13188L },
-            ["SomePlugin"]));
+            ["SomePlugin"],
+            ["SafePlugin", "SomePlugin"]));
         var statsRoot = stats.RootElement;
         Assert.Equal(SentryReporter.StatsSchemaVersion, statsRoot.GetProperty("schema").GetInt32());
         Assert.Equal("NVIDIA GeForce RTX 3060 Ti", statsRoot.GetProperty("tags").GetProperty("gpu_name").GetString());
         Assert.Equal(13188, statsRoot.GetProperty("numbers").GetProperty("total_frames").GetInt64());
         Assert.Equal("SomePlugin", statsRoot.GetProperty("lane_plugins")[0].GetString());
+        Assert.Equal("SafePlugin", statsRoot.GetProperty("project_plugins")[0].GetString());
+        Assert.Equal("SomePlugin", statsRoot.GetProperty("project_plugins")[1].GetString());
     }
 }

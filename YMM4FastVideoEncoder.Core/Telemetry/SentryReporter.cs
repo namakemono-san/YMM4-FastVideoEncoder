@@ -205,12 +205,13 @@ internal static partial class SentryReporter
             ["plugin_lane_chunks"] = report.PluginLaneChunks,
             ["total_chunks"] = report.TotalChunks,
             ["lane_plugins"] = report.LanePlugins ?? [],
+            ["project_plugins"] = report.Project?.ExternalPlugins ?? [],
             ["encoder_sessions"] = report.EncoderSessions,
             ["session_skip"] = report.SessionSkipReason
         };
 
         if (statsUrl is not null)
-            EnqueueStats(statsUrl, () => BuildStatsBody(tags, traceData, report.LanePlugins));
+            EnqueueStats(statsUrl, () => BuildStatsBody(tags, traceData, report.LanePlugins, report.Project?.ExternalPlugins));
 
         if (sentryDsn is not { } dsn)
             return;

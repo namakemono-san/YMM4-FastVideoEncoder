@@ -15,7 +15,8 @@ internal static partial class SentryReporter
     internal static byte[] BuildStatsBody(
         IReadOnlyDictionary<string, string> tags,
         IReadOnlyDictionary<string, object?> numbers,
-        IReadOnlyList<string>? lanePlugins)
+        IReadOnlyList<string>? lanePlugins,
+        IReadOnlyList<string>? projectPlugins = null)
     {
         var body = new Dictionary<string, object?>
         {
@@ -25,7 +26,8 @@ internal static partial class SentryReporter
             ["ymm4_version"] = Ymm4Version,
             ["tags"] = tags,
             ["numbers"] = numbers,
-            ["lane_plugins"] = lanePlugins ?? []
+            ["lane_plugins"] = lanePlugins ?? [],
+            ["project_plugins"] = projectPlugins ?? []
         };
         return JsonSerializer.SerializeToUtf8Bytes(body);
     }

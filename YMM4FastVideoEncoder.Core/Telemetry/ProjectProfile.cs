@@ -24,7 +24,8 @@ internal sealed record ProjectProfile(
     int UncacheableItems,
     int MaxConcurrentItems,
     int MaxConcurrentVideos,
-    double VideoCoverage)
+    double VideoCoverage,
+    IReadOnlyList<string> ExternalPlugins)
 {
     public static ProjectProfile? TryAnalyze(Scene scene, int start, int end)
     {
@@ -44,6 +45,7 @@ internal sealed record ProjectProfile(
         int items = 0, video = 0, image = 0, text = 0, voice = 0, tachie = 0, shape = 0, audio = 0, group = 0, other = 0;
         int effects = 0, plugin = 0, uncacheable = 0;
         var videoFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var externalPlugins = new SortedSet<string>(StringComparer.Ordinal);
         var itemDeltas = new SortedDictionary<int, int>();
         var videoDeltas = new SortedDictionary<int, int>();
 
@@ -98,7 +100,7 @@ internal sealed record ProjectProfile(
                 AddSpan(itemDeltas, itemStart, itemEnd);
             }
 
-            if (RenderScheduler.UsesExternalPlugin(item))
+            if (RenderScheduler.CollectExternalPlugins(item, externalPlugins))
                 plugin++;
             if (item is not AudioItem && !ChunkCacheStore.Context.IsItemCacheable(item))
                 uncacheable++;
@@ -110,7 +112,8 @@ internal sealed record ProjectProfile(
         return new ProjectProfile(
             items, video, videoFiles.Count, image, text, voice, tachie, shape, audio, group, other,
             effects, plugin, uncacheable, maxItems, maxVideos,
-            Math.Round((double)videoFrames / rangeFrames, 3));
+            Math.Round((double)videoFrames / rangeFrames, 3),
+            [.. externalPlugins]);
     }
 
     public string ToLogText() => FormattableString.Invariant(

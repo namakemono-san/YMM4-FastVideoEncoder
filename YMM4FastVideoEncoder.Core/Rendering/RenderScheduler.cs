@@ -404,11 +404,15 @@ internal static class RenderScheduler
         return (flags, [.. lanePlugins]);
     }
 
-    internal static bool UsesExternalPlugin(IItem item)
+    internal static bool CollectExternalPlugins(IItem item, ISet<string> names)
     {
         var external = new HashSet<string>(StringComparer.Ordinal);
         CollectExternalAssemblies(item, external);
-        return external.Count > 0;
+        if (external.Count == 0)
+            return false;
+
+        names.UnionWith(external);
+        return true;
     }
 
     private static readonly HashSet<string> ParallelSafePluginAssemblies = new(StringComparer.Ordinal)
