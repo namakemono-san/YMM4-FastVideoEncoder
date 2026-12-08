@@ -33,6 +33,7 @@ static constexpr uint32_t fve_rc_mode_vbr = 0u;
 static constexpr uint32_t fve_rc_mode_cbr = 1u;
 static constexpr uint32_t fve_rc_mode_cqp = 2u;
 static constexpr uint32_t fve_flag_audio_aac_passthrough = 1u << 8;
+static constexpr uint32_t fve_flag_codec_hevc = 1u << 9;
 
 struct fve_probe_result
 {
@@ -71,6 +72,14 @@ using fve_packet_callback = void(__cdecl*)(
     uint32_t size);
 
 FVE_API int32_t fve_probe_dx12_h264(
+    void* dx11_device,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    fve_probe_result* out_result);
+
+FVE_API int32_t fve_probe_dx12_hevc(
     void* dx11_device,
     uint32_t width,
     uint32_t height,
@@ -167,6 +176,15 @@ FVE_API int32_t fve_probe_mf_h264(
     uint32_t max_sessions,
     fve_mf_probe_result* out_result);
 
+FVE_API int32_t fve_probe_mf_hevc(
+    void* dx11_device,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    uint32_t max_sessions,
+    fve_mf_probe_result* out_result);
+
 FVE_API int32_t fve_create_mf_h264_encoder(
     const fve_encoder_config* config,
     void** out_handle);
@@ -197,6 +215,33 @@ FVE_API uint32_t fve_build_h264_headers(
     int32_t enable_transform_block,
     uint32_t log2_max_frame_num_minus4,
     uint32_t log2_max_pic_order_cnt_lsb_minus4,
+    uint8_t* buffer,
+    uint32_t buffer_bytes);
+
+FVE_API uint32_t fve_build_hevc_headers(
+    uint32_t width,
+    uint32_t height,
+    uint32_t encoded_width,
+    uint32_t encoded_height,
+    uint32_t fps_num,
+    uint32_t fps_den,
+    uint32_t profile_idc,
+    uint32_t tier_flag,
+    uint32_t level_idc,
+    uint32_t min_cu_size_enum,
+    uint32_t max_cu_size_enum,
+    uint32_t min_tu_size_enum,
+    uint32_t max_tu_size_enum,
+    uint32_t max_transform_hierarchy_depth_inter,
+    uint32_t max_transform_hierarchy_depth_intra,
+    uint32_t log2_max_pic_order_cnt_lsb_minus4,
+    int32_t amp_enabled,
+    int32_t sao_enabled,
+    int32_t transform_skip_enabled,
+    int32_t constrained_intra_pred,
+    int32_t strong_intra_smoothing_enabled,
+    int32_t loop_filter_across_slices_disabled,
+    int32_t cu_qp_delta_enabled,
     uint8_t* buffer,
     uint32_t buffer_bytes);
 

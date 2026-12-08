@@ -137,7 +137,10 @@ namespace fve
 
         if (FAILED(hr = check_hr(video_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), L"SetGUID(Video)", error_out)))
             return hr;
-        if (FAILED(hr = check_hr(video_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264), L"SetGUID(H264)", error_out)))
+        if (FAILED(hr = check_hr(
+            video_type->SetGUID(MF_MT_SUBTYPE, config.is_hevc != 0 ? MFVideoFormat_HEVC : MFVideoFormat_H264),
+            config.is_hevc != 0 ? L"SetGUID(HEVC)" : L"SetGUID(H264)",
+            error_out)))
             return hr;
         if (FAILED(hr = check_hr(video_type->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(config.video_bitrate, 0xFFFFFFFFull))), L"SetUINT32(Bitrate)", error_out)))
             return hr;

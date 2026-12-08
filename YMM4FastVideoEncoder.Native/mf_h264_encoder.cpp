@@ -109,7 +109,7 @@ namespace fve
         };
 
         template <typename Fn>
-        void for_each_nal(const uint8_t* data, const size_t size, Fn&& fn)
+        void for_each_nal(const uint8_t* data, const size_t size, const bool is_hevc, Fn&& fn)
         {
             size_t i = 0;
             auto find_start = [&](size_t from, size_t& prefix) -> size_t {
@@ -144,9 +144,44 @@ namespace fve
                 while (end > payload && data[end - 1] == 0 && next < size)
                     --end;
                 if (end > payload)
-                    fn(nal_unit{ data + payload, end - payload, static_cast<uint8_t>(data[payload] & 0x1Fu) });
+                {
+                    const uint8_t nal_type = is_hevc
+                        ? static_cast<uint8_t>((data[payload] >> 1) & 0x3Fu)
+                        : static_cast<uint8_t>(data[payload] & 0x1Fu);
+                    fn(nal_unit{ data + payload, end - payload, nal_type });
+                }
                 i = next;
                 prefix = next_prefix;
+            }
+        }
+
+        void parse_hevc_sps_profile_level(const uint8_t* nal_data, const size_t nal_size, uint32_t& profile_out, uint32_t& level_out) noexcept
+        {
+            if (nal_size < 15)
+                return;
+
+            uint8_t rbsp[16]{};
+            size_t rbsp_len = 0;
+            int zero_count = 0;
+            for (size_t i = 2; i < nal_size && rbsp_len < sizeof(rbsp); ++i)
+            {
+                const uint8_t b = nal_data[i];
+                if (zero_count == 2 && b == 0x03)
+                {
+                    zero_count = 0;
+                    continue;
+                }
+                rbsp[rbsp_len++] = b;
+                zero_count = b == 0 ? zero_count + 1 : 0;
+            }
+
+            if (rbsp_len >= 13)
+            {
+                const uint32_t profile = rbsp[1] & 0x1Fu;
+                if (profile > 0)
+                    profile_out = profile;
+                if (rbsp[12] > 0)
+                    level_out = rbsp[12];
             }
         }
 
@@ -225,11 +260,12 @@ namespace fve
 
         HRESULT enumerate_activates(
             const LUID* luid,
+            const bool is_hevc,
             std::vector<ComPtr<IMFActivate>>& out,
             std::wstring& error_out)
         {
             const MFT_REGISTER_TYPE_INFO input_info{ MFMediaType_Video, MFVideoFormat_NV12 };
-            const MFT_REGISTER_TYPE_INFO output_info{ MFMediaType_Video, MFVideoFormat_H264 };
+            const MFT_REGISTER_TYPE_INFO output_info{ MFMediaType_Video, is_hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264 };
             constexpr UINT32 flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
 
             IMFActivate** activates = nullptr;
@@ -259,7 +295,7 @@ namespace fve
                 hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, &input_info, &output_info, &activates, &count);
                 if (FAILED(hr))
                 {
-                    error_out = format_hr(L"MFTEnumEx(hardware H.264 encoder)", hr);
+                    error_out = format_hr(is_hevc ? L"MFTEnumEx(hardware HEVC encoder)" : L"MFTEnumEx(hardware H.264 encoder)", hr);
                     return hr;
                 }
             }
@@ -297,10 +333,83 @@ namespace fve
 
             if (out.empty())
             {
-                error_out = L"No hardware H.264 encoder MFT was found for the adapter";
+                error_out = is_hevc
+                    ? L"No hardware HEVC encoder MFT was found for the adapter"
+                    : L"No hardware H.264 encoder MFT was found for the adapter";
                 return MF_E_TOPO_CODEC_NOT_FOUND;
             }
             return S_OK;
+        }
+
+        HRESULT probe_mf_codec_support(
+            ID3D11Device* dx11_device,
+            const uint32_t width,
+            const uint32_t height,
+            const uint32_t fps_num,
+            const uint32_t fps_den,
+            const uint32_t max_sessions,
+            const bool is_hevc,
+            fve_mf_probe_result& result,
+            std::wstring& error_out)
+        {
+            return run_in_mta([&]() -> HRESULT {
+                result = {};
+                const uint32_t safe_fps_num = fps_num > 0 ? fps_num : 60u;
+                const uint32_t safe_fps_den = fps_den > 0 ? fps_den : 1u;
+                const uint64_t pixels_per_sec = static_cast<uint64_t>(width) * height * safe_fps_num / safe_fps_den;
+                const uint64_t target = std::clamp(pixels_per_sec / 10ull, 2000000ull, 50000000ull);
+                const fve_encoder_config config{
+                    .target_bitrate = target,
+                    .peak_bitrate = target + target / 2ull,
+                    .dx11_device = dx11_device,
+                    .output_path = nullptr,
+                    .width = width,
+                    .height = height,
+                    .fps_num = safe_fps_num,
+                    .fps_den = safe_fps_den,
+                    .audio_sample_rate = 0,
+                    .audio_channels = 0,
+                    .audio_bitrate = 0,
+                    .gop_length = std::clamp(safe_fps_num / safe_fps_den * 2u, 30u, 120u),
+                    .qp = 20,
+                    .flags = fve_rc_mode_vbr | (is_hevc ? fve_flag_codec_hevc : 0u)
+                };
+
+                std::vector<std::unique_ptr<mf_h264_encoder>> sessions;
+                const uint32_t wanted = std::clamp(max_sessions, 1u, 8u);
+                HRESULT first_hr = S_OK;
+                for (uint32_t i = 0; i < wanted; ++i)
+                {
+                    auto session = std::make_unique<mf_h264_encoder>();
+                    std::vector<uint8_t> sps_pps;
+                    uint32_t profile = 0;
+                    uint32_t level = 0;
+                    std::wstring session_error;
+                    const HRESULT hr = session->initialize_packet_mode(config, discard_packet, nullptr, sps_pps, profile, level, session_error);
+                    if (FAILED(hr))
+                    {
+                        if (i == 0)
+                        {
+                            first_hr = hr;
+                            error_out = session_error;
+                            copy_name(result.adapter_name, session->adapter_name());
+                            copy_name(result.encoder_name, session->encoder_name());
+                        }
+                        break;
+                    }
+                    sessions.push_back(std::move(session));
+                }
+
+                result.max_sessions = static_cast<uint32_t>(sessions.size());
+                result.supported = sessions.empty() ? 0 : 1;
+                result.hresult = sessions.empty() ? first_hr : S_OK;
+                if (!sessions.empty())
+                {
+                    copy_name(result.adapter_name, sessions.front()->adapter_name());
+                    copy_name(result.encoder_name, sessions.front()->encoder_name());
+                }
+                return sessions.empty() ? first_hr : S_OK;
+            });
         }
     }
 
@@ -340,64 +449,20 @@ namespace fve
         fve_mf_probe_result& result,
         std::wstring& error_out)
     {
-        return run_in_mta([&]() -> HRESULT {
-        result = {};
-        const uint32_t safe_fps_num = fps_num > 0 ? fps_num : 60u;
-        const uint32_t safe_fps_den = fps_den > 0 ? fps_den : 1u;
-        const uint64_t pixels_per_sec = static_cast<uint64_t>(width) * height * safe_fps_num / safe_fps_den;
-        const uint64_t target = std::clamp(pixels_per_sec / 10ull, 2000000ull, 50000000ull);
-        const fve_encoder_config config{
-            .target_bitrate = target,
-            .peak_bitrate = target + target / 2ull,
-            .dx11_device = dx11_device,
-            .output_path = nullptr,
-            .width = width,
-            .height = height,
-            .fps_num = safe_fps_num,
-            .fps_den = safe_fps_den,
-            .audio_sample_rate = 0,
-            .audio_channels = 0,
-            .audio_bitrate = 0,
-            .gop_length = std::clamp(safe_fps_num / safe_fps_den * 2u, 30u, 120u),
-            .qp = 20,
-            .flags = fve_rc_mode_vbr
-        };
+        return probe_mf_codec_support(dx11_device, width, height, fps_num, fps_den, max_sessions, false, result, error_out);
+    }
 
-        std::vector<std::unique_ptr<mf_h264_encoder>> sessions;
-        const uint32_t wanted = std::clamp(max_sessions, 1u, 8u);
-        HRESULT first_hr = S_OK;
-        for (uint32_t i = 0; i < wanted; ++i)
-        {
-            auto session = std::make_unique<mf_h264_encoder>();
-            std::vector<uint8_t> sps_pps;
-            uint32_t profile = 0;
-            uint32_t level = 0;
-            std::wstring session_error;
-            const HRESULT hr = session->initialize_packet_mode(config, discard_packet, nullptr, sps_pps, profile, level, session_error);
-            if (FAILED(hr))
-            {
-                if (i == 0)
-                {
-                    first_hr = hr;
-                    error_out = session_error;
-                    copy_name(result.adapter_name, session->adapter_name());
-                    copy_name(result.encoder_name, session->encoder_name());
-                }
-                break;
-            }
-            sessions.push_back(std::move(session));
-        }
-
-        result.max_sessions = static_cast<uint32_t>(sessions.size());
-        result.supported = sessions.empty() ? 0 : 1;
-        result.hresult = sessions.empty() ? first_hr : S_OK;
-        if (!sessions.empty())
-        {
-            copy_name(result.adapter_name, sessions.front()->adapter_name());
-            copy_name(result.encoder_name, sessions.front()->encoder_name());
-        }
-        return sessions.empty() ? first_hr : S_OK;
-        });
+    HRESULT probe_mf_hevc_support(
+        ID3D11Device* dx11_device,
+        const uint32_t width,
+        const uint32_t height,
+        const uint32_t fps_num,
+        const uint32_t fps_den,
+        const uint32_t max_sessions,
+        fve_mf_probe_result& result,
+        std::wstring& error_out)
+    {
+        return probe_mf_codec_support(dx11_device, width, height, fps_num, fps_den, max_sessions, true, result, error_out);
     }
 
     mf_h264_encoder::~mf_h264_encoder()
@@ -429,7 +494,8 @@ namespace fve
             .audio_sample_rate = config.audio_sample_rate,
             .audio_channels = config.audio_channels,
             .audio_bitrate = config.audio_bitrate,
-            .audio_passthrough = (config.flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u
+            .audio_passthrough = (config.flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u,
+            .is_hevc = is_hevc_ ? 1u : 0u
         };
 
         const HRESULT hr = muxer_.initialize(mux_config, error_out);
@@ -471,6 +537,9 @@ namespace fve
             return E_INVALIDARG;
         }
 
+        is_hevc_ = (config.flags & fve_flag_codec_hevc) != 0;
+        profile_idc_ = is_hevc_ ? 1u : 100u;
+        level_idc_ = is_hevc_ ? 123u : 42u;
         width_ = config.width;
         height_ = config.height;
         fps_num_ = config.fps_num > 0 ? config.fps_num : 60u;
@@ -514,7 +583,7 @@ namespace fve
         }
 
         std::vector<ComPtr<IMFActivate>> activates;
-        if (FAILED(hr = enumerate_activates(has_luid_ ? &adapter_luid_ : nullptr, activates, error_out)))
+        if (FAILED(hr = enumerate_activates(has_luid_ ? &adapter_luid_ : nullptr, is_hevc_, activates, error_out)))
             return hr;
 
         HRESULT last_hr = MF_E_TOPO_CODEC_NOT_FOUND;
@@ -765,45 +834,85 @@ namespace fve
 
         (void)set_codec_value(codec_api_.Get(), CODECAPI_AVEncMPVGOPSize, VT_UI4, gop_length_);
         (void)set_codec_value(codec_api_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, VT_UI4, 0);
-        (void)set_codec_value(codec_api_.Get(), CODECAPI_AVEncH264CABACEnable, VT_BOOL, 1);
+        if (!is_hevc_)
+            (void)set_codec_value(codec_api_.Get(), CODECAPI_AVEncH264CABACEnable, VT_BOOL, 1);
         return S_OK;
     }
 
     HRESULT mf_h264_encoder::set_media_types(std::wstring& error_out)
     {
-        constexpr UINT32 profiles[] = { eAVEncH264VProfile_High, eAVEncH264VProfile_Main };
         HRESULT hr = E_FAIL;
-        for (const UINT32 profile : profiles)
+        if (is_hevc_)
         {
-            ComPtr<IMFMediaType> output_type;
-            if (FAILED(hr = MFCreateMediaType(&output_type)))
-                break;
-            hr = output_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-            if (SUCCEEDED(hr))
-                hr = output_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-            if (SUCCEEDED(hr))
-                hr = output_type->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(target_bitrate_, 0xFFFFFFFFull)));
-            if (SUCCEEDED(hr))
-                hr = MFSetAttributeSize(output_type.Get(), MF_MT_FRAME_SIZE, width_, height_);
-            if (SUCCEEDED(hr))
-                hr = MFSetAttributeRatio(output_type.Get(), MF_MT_FRAME_RATE, fps_num_, fps_den_);
-            if (SUCCEEDED(hr))
-                hr = MFSetAttributeRatio(output_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-            if (SUCCEEDED(hr))
-                hr = output_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-            if (SUCCEEDED(hr))
-                hr = output_type->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
-            if (SUCCEEDED(hr))
-                hr = set_color_attributes(output_type.Get());
-            if (SUCCEEDED(hr))
-                hr = transform_->SetOutputType(output_stream_id_, output_type.Get(), 0);
-            if (SUCCEEDED(hr))
-                break;
+            constexpr UINT32 hevc_profiles[] = { eAVEncH265VProfile_Main_420_8, 0u };
+            for (const UINT32 profile : hevc_profiles)
+            {
+                ComPtr<IMFMediaType> output_type;
+                if (FAILED(hr = MFCreateMediaType(&output_type)))
+                    break;
+                hr = output_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_HEVC);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(target_bitrate_, 0xFFFFFFFFull)));
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeSize(output_type.Get(), MF_MT_FRAME_SIZE, width_, height_);
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_FRAME_RATE, fps_num_, fps_den_);
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                if (SUCCEEDED(hr) && profile != 0u)
+                    hr = output_type->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
+                if (SUCCEEDED(hr))
+                    hr = set_color_attributes(output_type.Get());
+                if (SUCCEEDED(hr))
+                    hr = transform_->SetOutputType(output_stream_id_, output_type.Get(), 0);
+                if (SUCCEEDED(hr))
+                    break;
+            }
+            if (FAILED(hr))
+            {
+                error_out = format_hr(L"IMFTransform::SetOutputType(HEVC)", hr);
+                return hr;
+            }
         }
-        if (FAILED(hr))
+        else
         {
-            error_out = format_hr(L"IMFTransform::SetOutputType(H264)", hr);
-            return hr;
+            constexpr UINT32 profiles[] = { eAVEncH264VProfile_High, eAVEncH264VProfile_Main };
+            for (const UINT32 profile : profiles)
+            {
+                ComPtr<IMFMediaType> output_type;
+                if (FAILED(hr = MFCreateMediaType(&output_type)))
+                    break;
+                hr = output_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min<uint64_t>(target_bitrate_, 0xFFFFFFFFull)));
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeSize(output_type.Get(), MF_MT_FRAME_SIZE, width_, height_);
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_FRAME_RATE, fps_num_, fps_den_);
+                if (SUCCEEDED(hr))
+                    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                if (SUCCEEDED(hr))
+                    hr = output_type->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
+                if (SUCCEEDED(hr))
+                    hr = set_color_attributes(output_type.Get());
+                if (SUCCEEDED(hr))
+                    hr = transform_->SetOutputType(output_stream_id_, output_type.Get(), 0);
+                if (SUCCEEDED(hr))
+                    break;
+            }
+            if (FAILED(hr))
+            {
+                error_out = format_hr(L"IMFTransform::SetOutputType(H264)", hr);
+                return hr;
+            }
         }
 
         ComPtr<IMFMediaType> input_type;
@@ -1472,57 +1581,116 @@ namespace fve
         packet_scratch_.clear();
         header_scratch_.clear();
         bool is_idr = false;
-        bool has_sps = false;
-        bool has_pps = false;
-        for_each_nal(data, size, [&](const nal_unit& nal) {
-            switch (nal.type)
+        bool has_header = false;
+        uint32_t parsed_profile = profile_idc_;
+        uint32_t parsed_level = level_idc_;
+
+        if (is_hevc_)
+        {
+            nal_unit vps_nal{};
+            nal_unit sps_nal{};
+            nal_unit pps_nal{};
+            for_each_nal(data, size, true, [&](const nal_unit& nal) {
+                switch (nal.type)
+                {
+                case 19:
+                case 20:
+                case 21:
+                    is_idr = true;
+                    append_nal(packet_scratch_, nal);
+                    break;
+                case 32:
+                    if (!vps_nal.data)
+                        vps_nal = nal;
+                    break;
+                case 33:
+                    if (!sps_nal.data)
+                    {
+                        sps_nal = nal;
+                        parse_hevc_sps_profile_level(nal.data, nal.size, parsed_profile, parsed_level);
+                    }
+                    break;
+                case 34:
+                    if (!pps_nal.data)
+                        pps_nal = nal;
+                    break;
+                case 35:
+                    break;
+                default:
+                    append_nal(packet_scratch_, nal);
+                    break;
+                }
+            });
+
+            if (vps_nal.data && sps_nal.data && pps_nal.data)
             {
-            case 5:
-                is_idr = true;
-                append_nal(packet_scratch_, nal);
-                break;
-            case 7:
-                if (!has_sps)
-                {
-                    has_sps = true;
-                    append_nal(header_scratch_, nal);
-                }
-                break;
-            case 8:
-                if (has_sps && !has_pps)
-                {
-                    has_pps = true;
-                    append_nal(header_scratch_, nal);
-                }
-                break;
-            case 9:
-                break;
-            default:
-                append_nal(packet_scratch_, nal);
-                break;
+                append_nal(header_scratch_, vps_nal);
+                append_nal(header_scratch_, sps_nal);
+                append_nal(header_scratch_, pps_nal);
+                has_header = true;
             }
-        });
+        }
+        else
+        {
+            bool has_sps = false;
+            bool has_pps = false;
+            for_each_nal(data, size, false, [&](const nal_unit& nal) {
+                switch (nal.type)
+                {
+                case 5:
+                    is_idr = true;
+                    append_nal(packet_scratch_, nal);
+                    break;
+                case 7:
+                    if (!has_sps)
+                    {
+                        has_sps = true;
+                        append_nal(header_scratch_, nal);
+                    }
+                    break;
+                case 8:
+                    if (has_sps && !has_pps)
+                    {
+                        has_pps = true;
+                        append_nal(header_scratch_, nal);
+                    }
+                    break;
+                case 9:
+                    break;
+                default:
+                    append_nal(packet_scratch_, nal);
+                    break;
+                }
+            });
+            has_header = has_sps && has_pps;
+            if (has_header && header_scratch_.size() > 8)
+            {
+                parsed_profile = header_scratch_[5];
+                parsed_level = header_scratch_[7];
+            }
+        }
 
         if (frame.expect_idr && !is_idr)
         {
-            error_out = L"Hardware H.264 encoder MFT did not emit an IDR frame at a chunk start";
+            error_out = is_hevc_
+                ? L"Hardware HEVC encoder MFT did not emit an IDR frame at a chunk start"
+                : L"Hardware H.264 encoder MFT did not emit an IDR frame at a chunk start";
             return E_FAIL;
         }
 
-        if (has_sps && has_pps)
+        if (has_header)
         {
             if (sps_pps_.empty())
             {
                 sps_pps_ = header_scratch_;
-                if (sps_pps_.size() > 8)
-                {
-                    profile_idc_ = sps_pps_[5];
-                    level_idc_ = sps_pps_[7];
-                }
+                profile_idc_ = parsed_profile;
+                level_idc_ = parsed_level;
             }
             else if (sps_pps_ != header_scratch_)
             {
-                error_out = L"Hardware H.264 encoder MFT changed SPS/PPS mid-stream";
+                error_out = is_hevc_
+                    ? L"Hardware HEVC encoder MFT changed VPS/SPS/PPS mid-stream"
+                    : L"Hardware H.264 encoder MFT changed SPS/PPS mid-stream";
                 return E_FAIL;
             }
         }

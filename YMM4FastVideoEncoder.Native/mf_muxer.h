@@ -25,6 +25,7 @@ namespace fve
         uint32_t audio_channels = 2;
         uint32_t audio_bitrate = 192000;
         uint32_t audio_passthrough = 0;
+        uint32_t is_hevc = 0;
     };
 
     class mf_muxer

@@ -2,6 +2,7 @@
 #include "d3d12_h264_encoder.h"
 #include "mf_h264_encoder.h"
 #include "h264_headers.h"
+#include "hevc_headers.h"
 
 #include <algorithm>
 #include <exception>
@@ -74,6 +75,37 @@ FVE_API int32_t fve_probe_dx12_h264(
 
         std::wstring error;
         const HRESULT hr = fve::probe_dx12_h264_support(
+            static_cast<ID3D11Device*>(dx11_device),
+            width,
+            height,
+            fps_num,
+            fps_den,
+            *out_result,
+            error);
+        if (FAILED(hr))
+            set_last_error_text(error);
+        return hr;
+    });
+}
+
+FVE_API int32_t fve_probe_dx12_hevc(
+    void* dx11_device,
+    const uint32_t width,
+    const uint32_t height,
+    const uint32_t fps_num,
+    const uint32_t fps_den,
+    fve_probe_result* out_result)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!out_result)
+        {
+            set_last_error_text(L"out_result is null");
+            return E_POINTER;
+        }
+
+        std::wstring error;
+        const HRESULT hr = fve::probe_dx12_hevc_support(
             static_cast<ID3D11Device*>(dx11_device),
             width,
             height,
@@ -380,7 +412,8 @@ FVE_API int32_t fve_create_mp4_muxer(
             .audio_sample_rate = config->audio_sample_rate,
             .audio_channels = config->audio_channels,
             .audio_bitrate = config->audio_bitrate,
-            .audio_passthrough = (config->flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u
+            .audio_passthrough = (config->flags & fve_flag_audio_aac_passthrough) != 0 ? 1u : 0u,
+            .is_hevc = (config->flags & fve_flag_codec_hevc) != 0 ? 1u : 0u
         };
         if (sps_pps && sps_pps_size > 0)
             mux_config.sps_pps_annex_b.assign(sps_pps, sps_pps + sps_pps_size);
@@ -515,6 +548,39 @@ FVE_API int32_t fve_probe_mf_h264(
 
         std::wstring error;
         const HRESULT hr = fve::probe_mf_h264_support(
+            static_cast<ID3D11Device*>(dx11_device),
+            width,
+            height,
+            fps_num,
+            fps_den,
+            max_sessions,
+            *out_result,
+            error);
+        if (FAILED(hr))
+            set_last_error_text(error);
+        return hr;
+    });
+}
+
+FVE_API int32_t fve_probe_mf_hevc(
+    void* dx11_device,
+    const uint32_t width,
+    const uint32_t height,
+    const uint32_t fps_num,
+    const uint32_t fps_den,
+    const uint32_t max_sessions,
+    fve_mf_probe_result* out_result)
+{
+    return guard_hresult([&]() -> int32_t {
+        clear_last_error_text();
+        if (!out_result)
+        {
+            set_last_error_text(L"out_result is null");
+            return E_POINTER;
+        }
+
+        std::wstring error;
+        const HRESULT hr = fve::probe_mf_hevc_support(
             static_cast<ID3D11Device*>(dx11_device),
             width,
             height,
@@ -673,6 +739,76 @@ FVE_API uint32_t fve_build_h264_headers(
         };
 
         const auto bytes = fve::build_h264_sps_pps_annex_b(params);
+        if (buffer && buffer_bytes > 0)
+        {
+            const size_t to_copy = std::min<size_t>(bytes.size(), buffer_bytes);
+            std::memcpy(buffer, bytes.data(), to_copy);
+        }
+        return static_cast<uint32_t>(bytes.size());
+    }
+    catch (...)
+    {
+        return 0u;
+    }
+}
+
+FVE_API uint32_t fve_build_hevc_headers(
+    const uint32_t width,
+    const uint32_t height,
+    const uint32_t encoded_width,
+    const uint32_t encoded_height,
+    const uint32_t fps_num,
+    const uint32_t fps_den,
+    const uint32_t profile_idc,
+    const uint32_t tier_flag,
+    const uint32_t level_idc,
+    const uint32_t min_cu_size_enum,
+    const uint32_t max_cu_size_enum,
+    const uint32_t min_tu_size_enum,
+    const uint32_t max_tu_size_enum,
+    const uint32_t max_transform_hierarchy_depth_inter,
+    const uint32_t max_transform_hierarchy_depth_intra,
+    const uint32_t log2_max_pic_order_cnt_lsb_minus4,
+    const int32_t amp_enabled,
+    const int32_t sao_enabled,
+    const int32_t transform_skip_enabled,
+    const int32_t constrained_intra_pred,
+    const int32_t strong_intra_smoothing_enabled,
+    const int32_t loop_filter_across_slices_disabled,
+    const int32_t cu_qp_delta_enabled,
+    uint8_t* buffer,
+    const uint32_t buffer_bytes)
+{
+    try
+    {
+        const fve::hevc_header_params params{
+            .width = width,
+            .height = height,
+            .encoded_width = encoded_width,
+            .encoded_height = encoded_height,
+            .fps_num = fps_num,
+            .fps_den = fps_den,
+            .profile_idc = profile_idc,
+            .tier_flag = tier_flag,
+            .level_idc = level_idc,
+            .min_cu_size_enum = min_cu_size_enum,
+            .max_cu_size_enum = max_cu_size_enum,
+            .min_tu_size_enum = min_tu_size_enum,
+            .max_tu_size_enum = max_tu_size_enum,
+            .max_transform_hierarchy_depth_inter = max_transform_hierarchy_depth_inter,
+            .max_transform_hierarchy_depth_intra = max_transform_hierarchy_depth_intra,
+            .log2_max_pic_order_cnt_lsb_minus4 = log2_max_pic_order_cnt_lsb_minus4,
+            .amp_enabled = amp_enabled != 0,
+            .sao_enabled = sao_enabled != 0,
+            .transform_skip_enabled = transform_skip_enabled != 0,
+            .constrained_intra_pred = constrained_intra_pred != 0,
+            .strong_intra_smoothing_enabled = strong_intra_smoothing_enabled != 0,
+            .loop_filter_across_slices_disabled = loop_filter_across_slices_disabled != 0,
+            .cu_qp_delta_enabled = cu_qp_delta_enabled != 0,
+            .reserved = 0
+        };
+
+        const auto bytes = fve::build_hevc_vps_sps_pps_annex_b(params);
         if (buffer && buffer_bytes > 0)
         {
             const size_t to_copy = std::min<size_t>(bytes.size(), buffer_bytes);

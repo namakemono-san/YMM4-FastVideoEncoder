@@ -27,6 +27,16 @@ namespace fve
         fve_mf_probe_result& result,
         std::wstring& error_out);
 
+    HRESULT probe_mf_hevc_support(
+        ID3D11Device* dx11_device,
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps_num,
+        uint32_t fps_den,
+        uint32_t max_sessions,
+        fve_mf_probe_result& result,
+        std::wstring& error_out);
+
     uint32_t enum_adapter_names(std::wstring& names_out);
 
     class mf_event_waiter final
@@ -229,5 +239,6 @@ namespace fve
         bool capturing_headers_ = false;
         bool finalized_ = false;
         bool muxer_ready_ = false;
+        bool is_hevc_ = false;
     };
 }

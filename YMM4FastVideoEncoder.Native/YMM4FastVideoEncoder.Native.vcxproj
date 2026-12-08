@@ -84,6 +84,7 @@
   <ItemGroup>
     <ClInclude Include="encoder_api.h" />
     <ClInclude Include="h264_headers.h" />
+    <ClInclude Include="hevc_headers.h" />
     <ClInclude Include="mf_muxer.h" />
     <ClInclude Include="d3d12_h264_encoder.h" />
     <ClInclude Include="mf_h264_encoder.h" />
@@ -93,6 +94,7 @@
   <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="h264_headers.cpp" />
+    <ClCompile Include="hevc_headers.cpp" />
     <ClCompile Include="mf_muxer.cpp" />
     <ClCompile Include="d3d12_h264_encoder.cpp" />
     <ClCompile Include="mf_h264_encoder.cpp" />

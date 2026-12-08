@@ -26,6 +26,15 @@ namespace fve
         fve_probe_result& result,
         std::wstring& error_out);
 
+    HRESULT probe_dx12_hevc_support(
+        ID3D11Device* dx11_device,
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps_num,
+        uint32_t fps_den,
+        fve_probe_result& result,
+        std::wstring& error_out);
+
     class dx12_h264_encoder final : public video_encoder
     {
     public:
@@ -166,9 +175,16 @@ namespace fve
         D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP1 cqp1_config_{};
         D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_H264 h264_config_{};
         D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_H264 h264_gop_{};
+        D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_HEVC hevc_config_{};
+        D3D12_VIDEO_ENCODER_SEQUENCE_GOP_STRUCTURE_HEVC hevc_gop_{};
         LUID adapter_luid_{};
         D3D12_VIDEO_ENCODER_PROFILE_H264 h264_profile_ = D3D12_VIDEO_ENCODER_PROFILE_H264_HIGH;
         D3D12_VIDEO_ENCODER_LEVELS_H264 h264_level_ = D3D12_VIDEO_ENCODER_LEVELS_H264_42;
+        D3D12_VIDEO_ENCODER_PROFILE_HEVC hevc_profile_ = D3D12_VIDEO_ENCODER_PROFILE_HEVC_MAIN;
+        D3D12_VIDEO_ENCODER_LEVEL_TIER_CONSTRAINTS_HEVC hevc_level_{
+            .Level = D3D12_VIDEO_ENCODER_LEVELS_HEVC_41,
+            .Tier = D3D12_VIDEO_ENCODER_TIER_HEVC_MAIN
+        };
         D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE rate_control_mode_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR;
         D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAGS rate_control_flags_ = D3D12_VIDEO_ENCODER_RATE_CONTROL_FLAG_NONE;
         DXGI_COLOR_SPACE_TYPE nv12_color_space_ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
@@ -180,6 +196,7 @@ namespace fve
         uint32_t fps_den_ = 1;
         uint32_t gop_length_ = 120;
         uint32_t max_subregions_ = 1;
+        uint32_t subregion_block_pixels_size_ = 16;
         uint32_t frame_in_gop_ = 0;
         uint32_t idr_pic_id_ = 0;
         uint32_t idr_pic_id_base_ = 0;
@@ -191,5 +208,6 @@ namespace fve
         bool finalized_ = false;
         bool use_rate_control_ext1_ = false;
         bool force_next_idr_ = true;
+        bool is_hevc_ = false;
     };
 }
