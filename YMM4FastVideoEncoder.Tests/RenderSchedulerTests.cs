@@ -52,6 +52,33 @@ public class RenderSchedulerTests
     }
 
     [Fact]
+    public void PluginLane_DetectsExternalPluginsInsideNestedSceneItem()
+    {
+        var main = new Timeline("メイン", 1920, 1080, 60, 48000, new TimelineVerticalLine());
+        var nested = new Timeline("サブ", 1920, 1080, 60, 48000, new TimelineVerticalLine());
+        var nestedImage = new ImageItem { Frame = 0, Length = 240, Layer = 0 };
+        nestedImage.VideoEffects = nestedImage.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = true });
+        nested.TryAddItems([nestedImage], 0, 0);
+
+        var plain = new ImageItem { Frame = 0, Length = 480, Layer = 0 };
+        var sceneItem = new SceneItem { Frame = 120, Length = 120, Layer = 1, SceneId = nested.ID };
+        var missingSceneItem = new SceneItem { Frame = 360, Length = 120, Layer = 1, SceneId = Guid.NewGuid() };
+        main.TryAddItems([plain, sceneItem, missingSceneItem], 0, 0);
+
+        var scenes = new Scenes(false);
+        scenes.AddScene(main);
+        scenes.AddScene(nested);
+
+        var (flags, plugins) = RenderScheduler.FindPluginLaneRanges(
+            new Scene(main, scenes, []),
+            [(0, 120), (120, 240), (240, 360), (360, 480)]);
+
+        Assert.Equal(new[] { false, true, false, true }, flags);
+        Assert.Contains(typeof(RenderSchedulerTests).Assembly.GetName().Name, plugins);
+        Assert.Contains("SceneItem", plugins);
+    }
+
+    [Fact]
     public void CreateChunks_CoversRangeContinuouslyAndRespectsVideoBoundaries()
     {
         var chunks = RenderScheduler.CreateChunks(10, 310, 60, [0, 10, 100, 225, 310, 500]);

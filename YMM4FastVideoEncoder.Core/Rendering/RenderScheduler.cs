@@ -380,7 +380,7 @@ internal static class RenderScheduler
                 continue;
 
             var external = new HashSet<string>(StringComparer.Ordinal);
-            CollectExternalAssemblies(item, external);
+            CollectExternalAssemblies(item, scene.Scenes, external, visitedScenes: null);
             external.RemoveWhere(ParallelSafePluginAssemblies.Contains);
             if (external.Count == 0)
                 continue;
@@ -404,10 +404,10 @@ internal static class RenderScheduler
         return (flags, [.. lanePlugins]);
     }
 
-    internal static bool CollectExternalPlugins(IItem item, ISet<string> names)
+    internal static bool CollectExternalPlugins(IItem item, ISet<string> names, Scenes? scenes = null)
     {
         var external = new HashSet<string>(StringComparer.Ordinal);
-        CollectExternalAssemblies(item, external);
+        CollectExternalAssemblies(item, scenes, external, visitedScenes: null);
         if (external.Count == 0)
             return false;
 
@@ -490,7 +490,7 @@ internal static class RenderScheduler
         "ZoomDrawPositionEffect"
     };
 
-    private static void CollectExternalAssemblies(IItem item, HashSet<string> names)
+    private static void CollectExternalAssemblies(IItem item, Scenes? scenes, HashSet<string> names, HashSet<Guid>? visitedScenes)
     {
         AddIfExternal(item, names);
         switch (item)
@@ -522,10 +522,43 @@ internal static class RenderScheduler
                 CollectExternalEffects(voice.JimakuVideoEffects, names);
                 CollectExternalEffects(voice.TachieFaceEffects, names);
                 break;
+
+            case SceneItem sceneItem:
+                CollectSceneItemExternalAssemblies(sceneItem, scenes, names, visitedScenes);
+                break;
         }
 
         if (item is IVideoItem videoItem)
             CollectExternalEffects(videoItem.VideoEffects, names);
+    }
+
+    private static void CollectSceneItemExternalAssemblies(
+        SceneItem sceneItem,
+        Scenes? scenes,
+        HashSet<string> names,
+        HashSet<Guid>? visitedScenes)
+    {
+        var targetId = sceneItem.SceneId;
+        if (targetId == Guid.Empty)
+            return;
+
+        var childTimeline = scenes?.Timelines.FirstOrDefault(t => t.ID == targetId);
+        if (childTimeline is null)
+        {
+            names.Add("SceneItem");
+            return;
+        }
+
+        visitedScenes ??= [];
+        if (!visitedScenes.Add(targetId))
+            return;
+
+        foreach (var childItem in childTimeline.Items)
+        {
+            if (childItem.IsHidden || (childItem.Layer >= 0 && !childTimeline.LayerSettings.IsVisibles[childItem.Layer]))
+                continue;
+            CollectExternalAssemblies(childItem, scenes, names, visitedScenes);
+        }
     }
 
     private static void CollectExternalEffects(IEnumerable<IVideoEffect> effects, HashSet<string> names)

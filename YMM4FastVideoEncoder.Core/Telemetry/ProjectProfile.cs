@@ -31,7 +31,7 @@ internal sealed record ProjectProfile(
     {
         try
         {
-            return Analyze(scene.Timeline, start, end);
+            return Analyze(scene.Timeline, scene.Scenes, start, end);
         }
         catch (Exception ex)
         {
@@ -40,7 +40,7 @@ internal sealed record ProjectProfile(
         }
     }
 
-    private static ProjectProfile Analyze(Timeline timeline, int start, int end)
+    private static ProjectProfile Analyze(Timeline timeline, Scenes? scenes, int start, int end)
     {
         int items = 0, video = 0, image = 0, text = 0, voice = 0, tachie = 0, shape = 0, audio = 0, group = 0, other = 0;
         int effects = 0, plugin = 0, uncacheable = 0;
@@ -100,7 +100,7 @@ internal sealed record ProjectProfile(
                 AddSpan(itemDeltas, itemStart, itemEnd);
             }
 
-            if (RenderScheduler.CollectExternalPlugins(item, externalPlugins))
+            if (RenderScheduler.CollectExternalPlugins(item, externalPlugins, scenes))
                 plugin++;
             if (item is not AudioItem && !ChunkCacheStore.Context.IsItemCacheable(item))
                 uncacheable++;
