@@ -110,9 +110,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                             && multiChunks.Count >= 1
                             && end - start >= 30
                             && ChunkCacheStore.HasAnyCacheableChunk(scene, multiChunks, useCache);
-                        if (sessionCount >= 2 || canUseSingleSessionChunkCache)
+                        var canUseSingleSessionPipeline = end - start >= 30 && multiChunks.Count >= 1;
+                        if (sessionCount >= 2 || canUseSingleSessionPipeline)
                         {
                             var multiBackend = nativeBackend;
+                            var enableChunkCache = sessionCount >= 2 ? useChunkCache : canUseSingleSessionChunkCache;
+                            var effectiveChunks = sessionCount >= 2 || canUseSingleSessionChunkCache
+                                ? multiChunks
+                                : [(start, end)];
                             var multiTiming = new ExportTiming($"{multiBackend.TimingWriterId}.x{sessionCount}", videoInfo, gpuName, path)
                             {
                                 EncoderSessions = sessionCount,
@@ -126,14 +131,14 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                                 start,
                                 end,
                                 sessionCount,
-                                multiChunks,
+                                effectiveChunks,
                                 basePlan.VideoBoundaries,
                                 multiTiming,
                                 useCache,
-                                useChunkCache,
+                                enableChunkCache,
                                 encoderBackend: multiBackend);
                             Log.Default.Write($"{LogPrefix} Using built-in encoder: {multiBackend.DisplayName} (multi-session x{sessionCount}, planned x{plannedSessions}, cap {multiBackend.SessionCap})");
-                            Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={multiChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(useChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
+                            Log.Default.Write($"{LogPrefix} Starting parallel render + encode: {scene.Width}x{scene.Height} {scene.FPS}fps frames={start}..{end} sessions={sessionCount} chunks={effectiveChunks.Count} cache={(useCache ? "on" : "off")} diff_cache={(enableChunkCache ? "on" : "off")} encoder={multiBackend.DisplayName}");
                             return multiWriter;
                         }
                     }
