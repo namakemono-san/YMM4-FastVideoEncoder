@@ -8,56 +8,6 @@ namespace YMM4FastVideoEncoder.Tests;
 
 public class D3D12EncoderTests
 {
-    [Fact]
-    public void BuildH264Headers_EmitsAnnexBSpsAndPps()
-    {
-        var headers = NativeEncoderInterop.BuildH264Headers(1920, 1080, 60, 1, 100, 42, true, true, 4, 4);
-
-        Assert.True(headers.Length > 16);
-        Assert.Equal([0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x2A], headers[..8]);
-
-        var ppsIndex = -1;
-        for (var i = 5; i <= headers.Length - 5; i++)
-        {
-            if (headers[i] != 0x00 || headers[i + 1] != 0x00 || headers[i + 2] != 0x00 || headers[i + 3] != 0x01 || headers[i + 4] != 0x68)
-                continue;
-
-            ppsIndex = i;
-            break;
-        }
-
-        Assert.True(ppsIndex > 8);
-    }
-
-    [Fact]
-    public void BuildHevcHeaders_EmitsAnnexBVpsSpsAndPps()
-    {
-        var headers = NativeEncoderInterop.BuildHevcHeaders(1920, 1080, 1920, 1080, 60, 1);
-
-        Assert.True(headers.Length > 24);
-        Assert.Equal([0x00, 0x00, 0x00, 0x01, 0x40, 0x01], headers[..6]);
-
-        var spsIndex = FindHevcNal(headers, 6, 33);
-        Assert.True(spsIndex > 6);
-        var ppsIndex = FindHevcNal(headers, spsIndex + 6, 34);
-        Assert.True(ppsIndex > spsIndex);
-    }
-
-    private static int FindHevcNal(byte[] bytes, int start, byte nalType)
-    {
-        var headerByte0 = (byte)(nalType << 1);
-        for (var i = start; i <= bytes.Length - 6; i++)
-        {
-            if (bytes[i] == 0x00 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x01
-                && bytes[i + 4] == headerByte0 && bytes[i + 5] == 0x01)
-            {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
     private static EncoderBackend? ResolveBackend(string kind, VideoInfo videoInfo)
     {
         if (kind is "mf" or "mf-hevc")

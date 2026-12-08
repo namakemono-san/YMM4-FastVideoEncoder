@@ -19,24 +19,35 @@ public class RenderSchedulerTests
     }
 
     [Fact]
-    public void PluginLane_RoutesOnlyRangesWithEnabledPluginItemsToTheLaneWorker()
+    public void PluginLane_RoutesEnabledAndNestedScenePluginsToLaneWorker()
     {
-        var timeline = new Timeline("メイン", 1920, 1080, 60, 48000, new TimelineVerticalLine());
-        var plain = new ImageItem { Frame = 0, Length = 600, Layer = 0 };
+        var main = new Timeline("メイン", 1920, 1080, 60, 48000, new TimelineVerticalLine());
+        var nested = new Timeline("サブ", 1920, 1080, 60, 48000, new TimelineVerticalLine());
+        var nestedImage = new ImageItem { Frame = 0, Length = 240, Layer = 0 };
+        nestedImage.VideoEffects = nestedImage.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = true });
+        nested.TryAddItems([nestedImage], 0, 0);
+
+        var plain = new ImageItem { Frame = 0, Length = 720, Layer = 0 };
         var plugin = new ImageItem { Frame = 130, Length = 100, Layer = 1 };
         plugin.VideoEffects = plugin.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = true });
-        var disabled = new ImageItem { Frame = 400, Length = 100, Layer = 2 };
+        var disabled = new ImageItem { Frame = 260, Length = 80, Layer = 2 };
         disabled.VideoEffects = disabled.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = false });
-        timeline.TryAddItems([plain, plugin, disabled], 0, 0);
+        var sceneItem = new SceneItem { Frame = 360, Length = 120, Layer = 1, SceneId = nested.ID };
+        var missingSceneItem = new SceneItem { Frame = 600, Length = 120, Layer = 1, SceneId = Guid.NewGuid() };
+        main.TryAddItems([plain, plugin, disabled, sceneItem, missingSceneItem], 0, 0);
+
         var scenes = new Scenes(false);
-        scenes.AddScene(timeline);
+        scenes.AddScene(main);
+        scenes.AddScene(nested);
 
         var (flags, plugins) = RenderScheduler.FindPluginLaneRanges(
-            new Scene(timeline, scenes, []),
-            [(0, 120), (120, 240), (240, 360), (360, 480), (480, 600)]);
+            new Scene(main, scenes, []),
+            [(0, 120), (120, 240), (240, 360), (360, 480), (480, 600), (600, 720)]);
 
-        Assert.Equal(new[] { false, true, false, false, false }, flags);
-        Assert.Equal(new[] { typeof(RenderSchedulerTests).Assembly.GetName().Name }, plugins);
+        Assert.Equal(new[] { false, true, false, true, false, true }, flags);
+        Assert.Equal(2, plugins.Length);
+        Assert.Contains(typeof(RenderSchedulerTests).Assembly.GetName().Name, plugins);
+        Assert.Contains("SceneItem", plugins);
 
         var normalOnly = new PluginLaneDispatcher([false, true, false, true, false]);
         var normalTaken = new List<int>();
@@ -49,33 +60,6 @@ public class RenderSchedulerTests
         while (laneFirst.TryTake(true, out var index))
             laneTaken.Add(index);
         Assert.Equal(new[] { 1, 3, 0, 2, 4 }, laneTaken);
-    }
-
-    [Fact]
-    public void PluginLane_DetectsExternalPluginsInsideNestedSceneItem()
-    {
-        var main = new Timeline("メイン", 1920, 1080, 60, 48000, new TimelineVerticalLine());
-        var nested = new Timeline("サブ", 1920, 1080, 60, 48000, new TimelineVerticalLine());
-        var nestedImage = new ImageItem { Frame = 0, Length = 240, Layer = 0 };
-        nestedImage.VideoEffects = nestedImage.VideoEffects.Add(new ExternalLaneEffect { IsEnabled = true });
-        nested.TryAddItems([nestedImage], 0, 0);
-
-        var plain = new ImageItem { Frame = 0, Length = 480, Layer = 0 };
-        var sceneItem = new SceneItem { Frame = 120, Length = 120, Layer = 1, SceneId = nested.ID };
-        var missingSceneItem = new SceneItem { Frame = 360, Length = 120, Layer = 1, SceneId = Guid.NewGuid() };
-        main.TryAddItems([plain, sceneItem, missingSceneItem], 0, 0);
-
-        var scenes = new Scenes(false);
-        scenes.AddScene(main);
-        scenes.AddScene(nested);
-
-        var (flags, plugins) = RenderScheduler.FindPluginLaneRanges(
-            new Scene(main, scenes, []),
-            [(0, 120), (120, 240), (240, 360), (360, 480)]);
-
-        Assert.Equal(new[] { false, true, false, true }, flags);
-        Assert.Contains(typeof(RenderSchedulerTests).Assembly.GetName().Name, plugins);
-        Assert.Contains("SceneItem", plugins);
     }
 
     [Fact]
