@@ -9,7 +9,7 @@
 
 ## 目次
 
-- [NVIDIA（16 機種）](#nvidia)
+- [NVIDIA（17 機種）](#nvidia)
 - [AMD（1 機種）](#amd)
 - [Intel（4 機種）](#intel)
 
@@ -32,6 +32,7 @@
 | NVIDIA GeForce RTX 5060 | Windows 11 | D3D12 H.264 |  |
 | NVIDIA GeForce RTX 5060 Ti | Windows 11 | D3D12 H.264 |  |
 | NVIDIA GeForce RTX 5070 | Windows 11 | D3D12 H.264 |  |
+| NVIDIA GeForce RTX 5070 Ti | Windows 11 | D3D12 H.264 |  |
 | NVIDIA GeForce RTX 5080 | Windows 11 | D3D12 H.264 |  |
 
 ## AMD
