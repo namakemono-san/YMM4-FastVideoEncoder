@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO;
 using YMM4FastVideoEncoder.Core.Encoding;
+using YMM4FastVideoEncoder.Core.Settings;
 using YukkuriMovieMaker.Project;
 
 namespace YMM4FastVideoEncoder.Tests;
@@ -28,25 +29,65 @@ public class D3D12EncoderTests
         Assert.True(ppsIndex > 8);
     }
 
+    [Fact]
+    public void BuildHevcHeaders_EmitsAnnexBVpsSpsAndPps()
+    {
+        var headers = NativeEncoderInterop.BuildHevcHeaders(1920, 1080, 1920, 1080, 60, 1);
+
+        Assert.True(headers.Length > 24);
+        Assert.Equal([0x00, 0x00, 0x00, 0x01, 0x40, 0x01], headers[..6]);
+
+        var spsIndex = FindHevcNal(headers, 6, 33);
+        Assert.True(spsIndex > 6);
+        var ppsIndex = FindHevcNal(headers, spsIndex + 6, 34);
+        Assert.True(ppsIndex > spsIndex);
+    }
+
+    private static int FindHevcNal(byte[] bytes, int start, byte nalType)
+    {
+        var headerByte0 = (byte)(nalType << 1);
+        for (var i = start; i <= bytes.Length - 6; i++)
+        {
+            if (bytes[i] == 0x00 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x01
+                && bytes[i + 4] == headerByte0 && bytes[i + 5] == 0x01)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     private static EncoderBackend? ResolveBackend(string kind, VideoInfo videoInfo)
     {
-        if (kind == "mf")
+        if (kind is "mf" or "mf-hevc")
         {
-            var mf = MediaFoundationH264Probe.Probe(videoInfo);
+            var codec = kind == "mf-hevc" ? FveVideoCodec.Hevc : FveVideoCodec.H264;
+            var mf = MediaFoundationH264Probe.Probe(videoInfo, codec: codec);
             if (!mf.Supported)
                 return null;
 
             Assert.InRange(mf.MaxSessions, 1, MediaFoundationH264Probe.MaxProbedSessions);
-            return new EncoderBackend.MediaFoundationH264(mf.AdapterName, mf.EncoderName, mf.MaxSessions);
+            return codec == FveVideoCodec.Hevc
+                ? new EncoderBackend.MediaFoundationHevc(mf.AdapterName, mf.EncoderName, mf.MaxSessions)
+                : new EncoderBackend.MediaFoundationH264(mf.AdapterName, mf.EncoderName, mf.MaxSessions);
         }
 
-        var probe = D3D12VideoEncoderSession.Probe(videoInfo);
-        return probe.Supported ? new EncoderBackend.D3D12H264(probe.AdapterName) : null;
+        var d3dCodec = kind == "d3d12-hevc" ? FveVideoCodec.Hevc : FveVideoCodec.H264;
+        var probe = D3D12VideoEncoderSession.Probe(videoInfo, codec: d3dCodec);
+        if (!probe.Supported)
+            return null;
+
+        return d3dCodec == FveVideoCodec.Hevc
+            ? new EncoderBackend.D3D12Hevc(probe.AdapterName)
+            : new EncoderBackend.D3D12H264(probe.AdapterName);
     }
 
     [Theory]
     [InlineData("d3d12")]
+    [InlineData("d3d12-hevc")]
     [InlineData("mf")]
+    [InlineData("mf-hevc")]
     public void Session_EncodesShortMp4WithDuplicateFramesWhenSupported(string kind)
     {
         var videoInfo = new VideoInfo { Width = 640, Height = 360, FPS = 30, Hz = 48000 };
@@ -107,7 +148,9 @@ public class D3D12EncoderTests
 
     [Theory]
     [InlineData("d3d12")]
+    [InlineData("d3d12-hevc")]
     [InlineData("mf")]
+    [InlineData("mf-hevc")]
     public void MultiSessionChunkEncode_ConcatenatesIndependentIdrChunksIntoValidMp4(string kind)
     {
         var videoInfo = new VideoInfo { Width = 640, Height = 360, FPS = 30, Hz = 48000 };
@@ -146,7 +189,7 @@ public class D3D12EncoderTests
             Assert.False(packets[7].IsIdr);
 
             var audio = new float[videoInfo.Hz / videoInfo.FPS * 2];
-            using (var muxer = D3D12Mp4Muxer.Create(tempPath, videoInfo, s0.SpsPps, s0.ProfileIdc, s0.LevelIdc))
+            using (var muxer = D3D12Mp4Muxer.Create(tempPath, videoInfo, s0.SpsPps, s0.ProfileIdc, s0.LevelIdc, backend.IsHevc))
             {
                 for (ulong f = 0; f < 12; f++)
                 {

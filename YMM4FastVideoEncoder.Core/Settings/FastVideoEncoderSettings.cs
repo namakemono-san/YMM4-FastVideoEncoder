@@ -3,6 +3,15 @@ using YukkuriMovieMaker.Plugin;
 
 namespace YMM4FastVideoEncoder.Core.Settings;
 
+public enum FveVideoCodec
+{
+    [Display(Name = "H.264", Description = "互換性の高い標準形式（AVC）")]
+    H264 = 0,
+
+    [Display(Name = "H.265 (HEVC)", Description = "高圧縮な形式（HEVC）。対応 GPU で利用できます")]
+    Hevc = 1
+}
+
 public enum FveVideoBitRateMode
 {
     [Display(Name = "自動", Description = "解像度とフレームレートから自動的にビットレートを設定します")]
@@ -86,6 +95,12 @@ public class FastVideoEncoderSettings : SettingsBase<FastVideoEncoderSettings>
         get;
         set => Set(ref field, value);
     } = true;
+
+    public FveVideoCodec VideoCodec
+    {
+        get;
+        set => Set(ref field, value);
+    } = FveVideoCodec.H264;
 
     public FveVideoBitRateMode VideoBitRateMode
     {

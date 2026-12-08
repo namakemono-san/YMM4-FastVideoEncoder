@@ -133,7 +133,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
             for (var i = 1; i < sessionCount; i++)
             {
                 if (!_spsPps.AsSpan().SequenceEqual(_sessions[i]!.SpsPps))
-                    throw new InvalidOperationException("H.264 SPS/PPS mismatch across multi-session encoders.");
+                    throw new InvalidOperationException("Video parameter set (SPS/PPS) mismatch across multi-session encoders.");
             }
 
             if (useChunkDiffCache)
@@ -153,13 +153,14 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                     firstSession.ProfileIdc,
                     firstSession.LevelIdc,
                     useItemRenderCache,
-                    videoParams.RateControlFlag);
+                    videoParams.RateControlFlag,
+                    _encoderBackend?.CodecFlag ?? 0u);
                 _cacheSaveChannel = Channel.CreateBounded<(string, List<EncodedVideoPacket>)>(
                     new BoundedChannelOptions(32) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
                 _cacheSaveTask = Task.Run(RunCacheSaveLoop);
             }
 
-            createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, _spsPps, firstSession.ProfileIdc, firstSession.LevelIdc);
+            createdMuxer = D3D12Mp4Muxer.Create(outputPath, videoInfo, _spsPps, firstSession.ProfileIdc, firstSession.LevelIdc, _encoderBackend?.IsHevc ?? false);
             _muxer = createdMuxer;
 
             _activeWorkers = sessionCount;
@@ -464,7 +465,7 @@ internal sealed class ParallelD3D12VideoFileWriter : IVideoFileWriter
                     _fallbackPackets.Enqueue(p);
             }, _fallbackDevices.D3D.Device.NativePointer, _encoderBackend);
             if (!_fallbackEncoder.SpsPps.AsSpan().SequenceEqual(_spsPps))
-                throw new InvalidOperationException("H.264 SPS/PPS mismatch on sequential fallback encoder.");
+                throw new InvalidOperationException("Video parameter set (SPS/PPS) mismatch on sequential fallback encoder.");
             _fallbackEncoder.BeginChunk((ulong)frameOffset, (uint)(_startFrame + frameOffset) & 0xFFFFu);
         }
 

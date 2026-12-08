@@ -13,6 +13,7 @@ internal static partial class NativeEncoderInterop
     internal const uint FveRcModeCbr = 1u;
     internal const uint FveRcModeCqp = 2u;
     internal const uint FveFlagAudioAacPassthrough = 1u << 8;
+    internal const uint FveFlagCodecHevc = 1u << 9;
 
     static NativeEncoderInterop()
     {
@@ -109,6 +110,16 @@ internal static partial class NativeEncoderInterop
         uint fpsDen,
         out FveProbeResult outResult);
 
+    [LibraryImport(DllName, EntryPoint = "fve_probe_dx12_hevc")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveProbeD3D12Hevc(
+        nint device,
+        uint width,
+        uint height,
+        uint fpsNum,
+        uint fpsDen,
+        out FveProbeResult outResult);
+
     [LibraryImport(DllName, EntryPoint = "fve_create_dx12_h264_encoder")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int FveCreateD3D12H264Encoder(
@@ -118,6 +129,17 @@ internal static partial class NativeEncoderInterop
     [LibraryImport(DllName, EntryPoint = "fve_probe_mf_h264")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int FveProbeMfH264(
+        nint device,
+        uint width,
+        uint height,
+        uint fpsNum,
+        uint fpsDen,
+        uint maxSessions,
+        out FveMfProbeResult outResult);
+
+    [LibraryImport(DllName, EntryPoint = "fve_probe_mf_hevc")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int FveProbeMfHevc(
         nint device,
         uint width,
         uint height,
@@ -287,6 +309,35 @@ internal static partial class NativeEncoderInterop
         [Out] byte[]? buffer,
         uint bufferBytes);
 
+    [LibraryImport(DllName, EntryPoint = "fve_build_hevc_headers")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint FveBuildHevcHeaders(
+        uint width,
+        uint height,
+        uint encodedWidth,
+        uint encodedHeight,
+        uint fpsNum,
+        uint fpsDen,
+        uint profileIdc,
+        uint tierFlag,
+        uint levelIdc,
+        uint minCuSizeEnum,
+        uint maxCuSizeEnum,
+        uint minTuSizeEnum,
+        uint maxTuSizeEnum,
+        uint maxTransformHierarchyDepthInter,
+        uint maxTransformHierarchyDepthIntra,
+        uint log2MaxPicOrderCntLsbMinus4,
+        int ampEnabled,
+        int saoEnabled,
+        int transformSkipEnabled,
+        int constrainedIntraPred,
+        int strongIntraSmoothingEnabled,
+        int loopFilterAcrossSlicesDisabled,
+        int cuQpDeltaEnabled,
+        [Out] byte[]? buffer,
+        uint bufferBytes);
+
     internal static string GetLastErrorMessage()
     {
         Span<char> buffer = stackalloc char[512];
@@ -345,6 +396,90 @@ internal static partial class NativeEncoderInterop
             transform8X8 ? 1 : 0,
             log2MaxFrameNumMinus4,
             log2MaxPicOrderCntLsbMinus4,
+            bytes,
+            required);
+        return written == required ? bytes : bytes[..(int)Math.Min(written, required)];
+    }
+
+    internal static byte[] BuildHevcHeaders(
+        uint width,
+        uint height,
+        uint encodedWidth,
+        uint encodedHeight,
+        uint fpsNum,
+        uint fpsDen,
+        uint profileIdc = 1,
+        uint tierFlag = 0,
+        uint levelIdc = 123,
+        uint minCuSizeEnum = 0,
+        uint maxCuSizeEnum = 2,
+        uint minTuSizeEnum = 0,
+        uint maxTuSizeEnum = 3,
+        uint maxTransformHierarchyDepthInter = 2,
+        uint maxTransformHierarchyDepthIntra = 2,
+        uint log2MaxPicOrderCntLsbMinus4 = 4,
+        bool ampEnabled = true,
+        bool saoEnabled = true,
+        bool transformSkipEnabled = false,
+        bool constrainedIntraPred = false,
+        bool strongIntraSmoothingEnabled = true,
+        bool loopFilterAcrossSlicesDisabled = false,
+        bool cuQpDeltaEnabled = true)
+    {
+        var required = FveBuildHevcHeaders(
+            width,
+            height,
+            encodedWidth,
+            encodedHeight,
+            fpsNum,
+            fpsDen,
+            profileIdc,
+            tierFlag,
+            levelIdc,
+            minCuSizeEnum,
+            maxCuSizeEnum,
+            minTuSizeEnum,
+            maxTuSizeEnum,
+            maxTransformHierarchyDepthInter,
+            maxTransformHierarchyDepthIntra,
+            log2MaxPicOrderCntLsbMinus4,
+            ampEnabled ? 1 : 0,
+            saoEnabled ? 1 : 0,
+            transformSkipEnabled ? 1 : 0,
+            constrainedIntraPred ? 1 : 0,
+            strongIntraSmoothingEnabled ? 1 : 0,
+            loopFilterAcrossSlicesDisabled ? 1 : 0,
+            cuQpDeltaEnabled ? 1 : 0,
+            null,
+            0);
+        if (required == 0)
+            return [];
+
+        var bytes = new byte[required];
+        var written = FveBuildHevcHeaders(
+            width,
+            height,
+            encodedWidth,
+            encodedHeight,
+            fpsNum,
+            fpsDen,
+            profileIdc,
+            tierFlag,
+            levelIdc,
+            minCuSizeEnum,
+            maxCuSizeEnum,
+            minTuSizeEnum,
+            maxTuSizeEnum,
+            maxTransformHierarchyDepthInter,
+            maxTransformHierarchyDepthIntra,
+            log2MaxPicOrderCntLsbMinus4,
+            ampEnabled ? 1 : 0,
+            saoEnabled ? 1 : 0,
+            transformSkipEnabled ? 1 : 0,
+            constrainedIntraPred ? 1 : 0,
+            strongIntraSmoothingEnabled ? 1 : 0,
+            loopFilterAcrossSlicesDisabled ? 1 : 0,
+            cuQpDeltaEnabled ? 1 : 0,
             bytes,
             required);
         return written == required ? bytes : bytes[..(int)Math.Min(written, required)];

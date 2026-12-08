@@ -48,7 +48,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                 AudioBitrate = 0u,
                 GopLength = gopLength,
                 Qp = videoParams.Qp,
-                Flags = videoParams.RateControlFlag
+                Flags = videoParams.RateControlFlag | backend.CodecFlag
             };
 
             Span<byte> headerBuf = stackalloc byte[512];
@@ -59,7 +59,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                 uint levelIdc;
                 var hr = backend switch
                 {
-                    EncoderBackend.D3D12H264 => NativeEncoderInterop.FveCreateD3D12H264PacketEncoder(
+                    EncoderBackend.D3D12H264 or EncoderBackend.D3D12Hevc => NativeEncoderInterop.FveCreateD3D12H264PacketEncoder(
                         in config,
                         &OnNativePacket,
                         GCHandle.ToIntPtr(_selfHandle),
@@ -69,7 +69,7 @@ internal sealed unsafe class D3D12PacketEncoderSession : IDisposable
                         out profileIdc,
                         out levelIdc,
                         out _handle),
-                    EncoderBackend.MediaFoundationH264 => NativeEncoderInterop.FveCreateMfH264PacketEncoder(
+                    EncoderBackend.MediaFoundationH264 or EncoderBackend.MediaFoundationHevc => NativeEncoderInterop.FveCreateMfH264PacketEncoder(
                         in config,
                         &OnNativePacket,
                         GCHandle.ToIntPtr(_selfHandle),
@@ -230,7 +230,7 @@ internal sealed class D3D12Mp4Muxer : IDisposable
 
     private D3D12Mp4Muxer(nint handle) => _handle = handle;
 
-    public static D3D12Mp4Muxer Create(string outputPath, VideoInfo videoInfo, byte[] spsPps, uint profileIdc, uint levelIdc)
+    public static D3D12Mp4Muxer Create(string outputPath, VideoInfo videoInfo, byte[] spsPps, uint profileIdc, uint levelIdc, bool isHevc = false)
     {
         var fps = Math.Max(1, videoInfo.FPS);
         var videoParams = D3D12VideoEncoderSession.ResolveVideoEncodingParameters(videoInfo);
@@ -256,7 +256,9 @@ internal sealed class D3D12Mp4Muxer : IDisposable
                 AudioBitrate = (uint)audioBitrateKbps * 1000u,
                 GopLength = (uint)Math.Clamp(fps * 2, 30, 120),
                 Qp = videoParams.Qp,
-                Flags = videoParams.RateControlFlag | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
+                Flags = videoParams.RateControlFlag
+                    | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
+                    | (isHevc ? NativeEncoderInterop.FveFlagCodecHevc : 0u)
             };
 
             var hr = NativeEncoderInterop.FveCreateMp4Muxer(

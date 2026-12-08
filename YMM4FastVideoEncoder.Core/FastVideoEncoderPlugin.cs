@@ -147,7 +147,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
                 {
                     sessionSkipReason = "init_error";
                     Log.Default.Write($"{LogPrefix} Failed to initialize {nativeBackend.DisplayName} multi-session encoder, falling back to single session.", ex);
-                    SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 ? "init_multi_mf" : "init_multi_d3d12", ex, videoInfo, gpuName);
+                    SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 or EncoderBackend.MediaFoundationHevc ? "init_multi_mf" : "init_multi_d3d12", ex, videoInfo, gpuName);
                 }
             }
 
@@ -251,23 +251,31 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
         IVideoFileWriterPlugin fallback,
         out D3D12VideoEncoderSession.ProbeSummary d3d12Probe)
     {
+        var codec = FastVideoEncoderSettings.Default.VideoCodec;
         var encoderOverride = Environment.GetEnvironmentVariable(EncoderOverrideVariable);
         var forceMediaFoundation = string.Equals(encoderOverride, "mf", StringComparison.OrdinalIgnoreCase);
         d3d12Probe = D3D12VideoEncoderSession.Probe(
             videoInfo,
             d3d11DevicePtr,
-            forceMediaFoundation ? $"D3D12 probe skipped by {EncoderOverrideVariable}={encoderOverride}" : null);
+            forceMediaFoundation ? $"D3D12 probe skipped by {EncoderOverrideVariable}={encoderOverride}" : null,
+            codec);
         if (d3d12Probe.Supported)
-            return new EncoderBackend.D3D12H264(d3d12Probe.AdapterName);
+        {
+            return codec == FveVideoCodec.Hevc
+                ? new EncoderBackend.D3D12Hevc(d3d12Probe.AdapterName)
+                : new EncoderBackend.D3D12H264(d3d12Probe.AdapterName);
+        }
 
-        var mfProbe = MediaFoundationH264Probe.Probe(videoInfo, d3d11DevicePtr);
+        var mfProbe = MediaFoundationH264Probe.Probe(videoInfo, d3d11DevicePtr, codec);
         if (!forceMediaFoundation)
             SentryReporter.ReportProbeFailure(d3d12Probe, videoInfo, mfProbe);
 
         if (mfProbe.Supported)
         {
             Log.Default.Write($"{LogPrefix} D3D12 encoder unavailable ({d3d12Probe.Reason}), using Media Foundation hardware encoder \"{mfProbe.EncoderName}\" on {mfProbe.AdapterName} (max sessions {mfProbe.MaxSessions})");
-            return new EncoderBackend.MediaFoundationH264(mfProbe.AdapterName, mfProbe.EncoderName, mfProbe.MaxSessions);
+            return codec == FveVideoCodec.Hevc
+                ? new EncoderBackend.MediaFoundationHevc(mfProbe.AdapterName, mfProbe.EncoderName, mfProbe.MaxSessions)
+                : new EncoderBackend.MediaFoundationH264(mfProbe.AdapterName, mfProbe.EncoderName, mfProbe.MaxSessions);
         }
 
         Log.Default.Write($"{LogPrefix} No hardware encoder available, falling back to {fallback.Name}. D3D12: {d3d12Probe.Reason} / Media Foundation: {mfProbe.Reason} / adapters: {d3d12Probe.Adapters}");
@@ -293,7 +301,7 @@ public class FastVideoEncoderPlugin : IVideoFileWriterPlugin
             catch (Exception ex)
             {
                 Log.Default.Write($"{LogPrefix} Failed to initialize built-in encoder {nativeBackend.DisplayName}, falling back to {fallback.Name}.", ex);
-                SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 ? "init_mf" : "init_d3d12", ex, videoInfo, gpuName);
+                SentryReporter.ReportException(nativeBackend is EncoderBackend.MediaFoundationH264 or EncoderBackend.MediaFoundationHevc ? "init_mf" : "init_d3d12", ex, videoInfo, gpuName);
             }
         }
 

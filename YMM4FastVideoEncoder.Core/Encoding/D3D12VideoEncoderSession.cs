@@ -94,7 +94,7 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
 
     internal const int MinimumD3D12VideoEncodeBuild = 22000;
 
-    public static ProbeSummary Probe(VideoInfo videoInfo, nint device = 0, string? skipReason = null)
+    public static ProbeSummary Probe(VideoInfo videoInfo, nint device = 0, string? skipReason = null, FveVideoCodec codec = FveVideoCodec.H264)
     {
         var adapters = TryGetAdapterNames();
         var osVersion = Environment.OSVersion.Version;
@@ -106,13 +106,11 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
         try
         {
             var fps = Math.Max(1, videoInfo.FPS);
-            var hr = NativeEncoderInterop.FveProbeD3D12H264(
-                device,
-                (uint)Math.Max(0, videoInfo.Width),
-                (uint)Math.Max(0, videoInfo.Height),
-                (uint)fps,
-                1u,
-                out var result);
+            var w = (uint)Math.Max(0, videoInfo.Width);
+            var h = (uint)Math.Max(0, videoInfo.Height);
+            var hr = codec == FveVideoCodec.Hevc
+                ? NativeEncoderInterop.FveProbeD3D12Hevc(device, w, h, (uint)fps, 1u, out var result)
+                : NativeEncoderInterop.FveProbeD3D12H264(device, w, h, (uint)fps, 1u, out result);
             var adapterName = result.GetAdapterName();
             if (hr >= 0 && result.Supported != 0)
                 return new ProbeSummary(true, adapterName, string.Empty, hr, result.ValidationFlags, result.SupportFlags, result.MaxDpbCapacity, adapters);
@@ -166,13 +164,15 @@ internal sealed class D3D12VideoEncoderSession : IVideoEncoderSession
                 AudioBitrate = (uint)audioBitrateKbps * 1000u,
                 GopLength = gopLength,
                 Qp = videoParams.Qp,
-                Flags = videoParams.RateControlFlag | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
+                Flags = videoParams.RateControlFlag
+                    | (useFfmpegAac ? NativeEncoderInterop.FveFlagAudioAacPassthrough : 0u)
+                    | backend.CodecFlag
             };
 
             var hr = backend switch
             {
-                EncoderBackend.D3D12H264 => NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out created),
-                EncoderBackend.MediaFoundationH264 => NativeEncoderInterop.FveCreateMfH264Encoder(in config, out created),
+                EncoderBackend.D3D12H264 or EncoderBackend.D3D12Hevc => NativeEncoderInterop.FveCreateD3D12H264Encoder(in config, out created),
+                EncoderBackend.MediaFoundationH264 or EncoderBackend.MediaFoundationHevc => NativeEncoderInterop.FveCreateMfH264Encoder(in config, out created),
                 EncoderBackend.FallbackPlugin => throw new ArgumentException("A fallback plugin is not a native encoder backend.", nameof(backend))
             };
             if (hr < 0 || created == 0)

@@ -38,6 +38,12 @@ internal sealed class VideoConfigView : UserControl
 
         var row = 0;
 
+        var videoCodecCombo = CreateEnumComboBox(
+            typeof(FveVideoCodec),
+            settings,
+            nameof(FastVideoEncoderSettings.VideoCodec));
+        videoCodecCombo.EndEdit += (_, _) => settings.Save();
+
         var videoBitRateModeCombo = CreateEnumComboBox(
             typeof(FveVideoBitRateMode),
             settings,
@@ -109,6 +115,7 @@ internal sealed class VideoConfigView : UserControl
             var isCustom = encoderEnabled && !isAuto;
             var isQuality = !isAuto && settings.VideoBitRateControlMode == FveVideoBitRateControlMode.Quality;
 
+            videoCodecCombo.IsEnabled = encoderEnabled;
             videoBitRateModeCombo.IsEnabled = encoderEnabled;
             videoBitRateControlCombo.IsEnabled = isCustom;
             valueHost.IsEnabled = isCustom;
@@ -168,6 +175,8 @@ internal sealed class VideoConfigView : UserControl
             SyncEncodingControls();
         };
 
+        AddFullRow(grid, row++, "映像コーデック", "使用する映像コーデックを選択します（H.265 は対応 GPU のみ）", videoCodecCombo);
+
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Place(
             grid,
@@ -199,7 +208,7 @@ internal sealed class VideoConfigView : UserControl
             grid,
             row++,
             "内蔵エンコーダ",
-            "D3D12 H.264 ハードウェアエンコーダを使用します",
+            "D3D12 ハードウェアエンコーダを使用します",
             encoderToggle,
             "描画キャッシュ",
             "静止アイテムを再利用して高速化します（オフで完全一致）",

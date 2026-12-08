@@ -85,7 +85,8 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             uint profileIdc,
             uint levelIdc,
             bool useItemRenderCache,
-            uint rateControlFlag = 0u)
+            uint rateControlFlag = 0u,
+            uint codecFlag = 0u)
         {
             _useItemRenderCache = useItemRenderCache;
             _relevantItems = [];
@@ -128,6 +129,7 @@ internal sealed class ChunkCacheStore(string? cacheDirectory = null, long maxCac
             bw.Write(gopLength);
             bw.Write(qp);
             bw.Write(rateControlFlag);
+            bw.Write(codecFlag);
             bw.Write(profileIdc);
             bw.Write(levelIdc);
             bw.Write(spsPps.Length);

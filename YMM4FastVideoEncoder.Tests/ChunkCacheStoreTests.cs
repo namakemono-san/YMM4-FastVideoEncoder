@@ -120,6 +120,10 @@ public class ChunkCacheStoreTests
             Assert.True(ctxVoice.TryComputeChunkKey(0, 120, 0, out var keyAfterVoiceChange));
             Assert.NotEqual(keyAfterSidecarCreate, keyAfterVoiceChange);
 
+            var ctxHevc = CreateContext(scene, videoInfo, sps, NativeEncoderInterop.FveFlagCodecHevc);
+            Assert.True(ctxHevc.TryComputeChunkKey(0, 120, 0, out var keyHevc));
+            Assert.NotEqual(keyAfterVoiceChange, keyHevc);
+
             textItem.VideoEffects = textItem.VideoEffects.Add(new ExternalEffect { IsEnabled = true });
             var ctx4 = CreateContext(scene, videoInfo, sps);
             Assert.False(ctx4.TryComputeChunkKey(0, 120, 0, out _));
@@ -140,6 +144,6 @@ public class ChunkCacheStoreTests
         return new Scene(timeline, scenes, []);
     }
 
-    private static ChunkCacheStore.Context CreateContext(Scene scene, VideoInfo videoInfo, byte[] sps)
-        => new(scene, videoInfo, 12_000_000UL, 18_000_000UL, 120u, 20u, sps, 100u, 42u, true);
+    private static ChunkCacheStore.Context CreateContext(Scene scene, VideoInfo videoInfo, byte[] sps, uint codecFlag = 0u)
+        => new(scene, videoInfo, 12_000_000UL, 18_000_000UL, 120u, 20u, sps, 100u, 42u, true, 0u, codecFlag);
 }
