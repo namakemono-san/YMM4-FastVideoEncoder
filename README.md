@@ -21,7 +21,7 @@
 
 - **OS**: Windows 10 / 11（64bit）
   - Windows 11 では D3D12 Video Encode、Windows 10 では Media Foundation のハードウェアエンコーダーを使います。
-- **GPU**: ハードウェアエンコード（H.264）対応 GPU（NVIDIA GTX 10 以降 / AMD RX 5000 以降 / Intel Ice Lake 以降目安）
+- **GPU**: ハードウェアエンコード（H.264）対応 GPU（NVIDIA GTX 10 以降 / AMD RX 5000 以降 / Intel Ice Lake 以降目安。実績のある機種は [動作確認済み GPU 一覧](docs/verified-gpus.md) を参照してください）
 - 非対応の環境やエラー発生時は、自動で「フォールバック時の出力」に切り替わります。
 
 ## 動作確認済みバージョン
