@@ -10,7 +10,7 @@ NVIDIA・AMD・Intel の GPU で動作します。
 - OS: Windows 10 / 11（64bit）
   ※Windows 11 は D3D12 Video Encode、Windows 10 は Media Foundation の
     ハードウェアエンコーダーを使用します。
-- GPU: ハードウェアエンコード（H.264）対応 GPU
+- GPU: ハードウェアエンコード（H.264 / H.265）対応 GPU
   ※非対応環境やエラー発生時は自動で「フォールバック時の出力」に切り替わります。
 
 ◆ 動作確認済みバージョン
@@ -30,6 +30,7 @@ YMM4FastVideoEncoder.ymme をダブルクリックしてください。
 
 ◆ 設定項目
 
+- 映像コーデック: H.264（既定） / H.265 (HEVC)（対応 GPU のみ）
 - 映像ビットレート: 自動 / 手動（固定ビットレート・平均ビットレート・映像品質）
 - 音声ビットレート: 32 kbps ～ 576 kbps（既定: 192 kbps）
 - 内蔵エンコーダ: 内蔵ハードウェアエンコーダーの使用 ON/OFF
@@ -46,8 +47,8 @@ YMM4FastVideoEncoder.ymme をダブルクリックしてください。
 - 他プラグインのエフェクト・立ち絵・図形などが含まれる区間は安全のため単独で処理し、
   それ以外の区間は並列で描画します（動作確認済みプラグインは通常どおり並列描画）。
 - 内蔵 GPU と外付け GPU の両方があるノート PC では、既定で内蔵 GPU 側が使われます。
-  外付け GPU を使いたい場合は、Windows の「設定」→「システム」→「ディスプレイ」→
-  「グラフィック」で YukkuriMovieMaker.exe を「高パフォーマンス」に設定してください。
+  外付け GPU を使いたい場合は、YMM4 公式 FAQ を参考に使用する GPU を切り替えてください。
+  https://manjubox.net/ymm4/faq/startup_trouble/select_gpu/
 
 ◆ 開発・貢献
 
