@@ -1,0 +1,54 @@
+name: 並列描画対応プラグインのリクエスト
+description: 外部プラグインを並列描画の対象に追加してほしい場合にリクエストします
+title: "[Plugin]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ゆっくりMovieMaker4（以下、YMM4）の外部プラグインを並列描画の対象として検証してほしい場合にご利用ください。
+        すでに登録されていないか、先に [並列描画対応プラグイン一覧](https://github.com/namakemono-san/YMM4-FastVideoEncoder/blob/master/docs/supported-plugins.md) をご確認ください。
+  - type: input
+    id: plugin_name
+    attributes:
+      label: プラグイン名
+      placeholder: "例: ○○エフェクトプラグイン"
+    validations:
+      required: true
+  - type: input
+    id: plugin_url
+    attributes:
+      label: 配布ページ / リポジトリ URL
+      description: 検証のため、ダウンロードできるページの URL を記載してください。
+      placeholder: "https://github.com/... または BOOTH / Google Drive などの配布 URL"
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: カテゴリ
+      options:
+        - 映像エフェクト
+        - 図形
+        - 立ち絵
+        - 模様
+        - 場面切り替え
+        - 波形
+        - その他
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 補足・使用状況
+      description: よく使う設定や、このプラグインが原因で書き出しが遅くなっている場面などがあれば記載してください。
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 確認事項
+      options:
+        - label: 並列描画対応プラグイン一覧と既存 Issue に同じプラグインがないことを確認した
+          required: true

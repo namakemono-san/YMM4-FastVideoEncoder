@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: セキュリティ上の脆弱性を報告する
+    url: https://github.com/namakemono-san/YMM4-FastVideoEncoder/blob/master/SECURITY.md
+    about: セキュリティに関する問題は公開 Issue に書かず、SECURITY.md の手順に従ってご連絡ください。
+  - name: 並列描画対応プラグイン一覧を確認する
+    url: https://github.com/namakemono-san/YMM4-FastVideoEncoder/blob/master/docs/supported-plugins.md
+    about: 並列描画の対象となっている外部プラグインの一覧です。
+  - name: 動作確認済み GPU 一覧を確認する
+    url: https://github.com/namakemono-san/YMM4-FastVideoEncoder/blob/master/docs/verified-gpus.md
+    about: 内蔵ハードウェアエンコーダーで書き出し完了を確認できた GPU の一覧です。
